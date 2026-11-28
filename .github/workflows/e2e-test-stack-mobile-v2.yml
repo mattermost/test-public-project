@@ -40,7 +40,7 @@ on:
         description: "A commit SHA (7 to 40 hex characters) on mobile_test_branch to test; empty for the branch's head"
         required: false
         type: string
-        default: "a250093196c378ff15e68fd0ef43b17135725a14"
+        default: "4c0ee46bf529af4dbe5cc1c7b02ae3503f82c012"
       specs:
         description: "Space-separated specs relative to detox/ to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts; empty for every spec of the lane's Detox configuration"
         required: false
@@ -64,7 +64,7 @@ on:
         options: ["v1", "edge"]
         default: "v1"
       server_image:
-        description: "Mattermost enterprise server image (mattermost/ or mattermostdevelopment/), by tag. Empty is the latest mattermost/mattermost release"
+        description: "Mattermost enterprise server image (mattermost/ or mattermostdevelopment/), by tag, or master, latest (the latest mattermost/mattermost release) or esr (the newest Extended Support Release patch). Empty is master, mattermostdevelopment/mattermost-enterprise-edition:master"
         required: false
         type: string
         default: ""
@@ -316,7 +316,9 @@ jobs:
           fi
           echo "${BUILT} and ${TESTED} differ only under detox/ and .github/ and in Markdown files"
 
-      # The latest mattermost/mattermost release unless one is given.
+      # master unless an image is given. The words master, latest and esr resolve here as the toolkit's create action
+      # resolves them (actions/e2e-test-stack/src/core/server-image.ts), so the summary, Test System IO's image tag and
+      # every create name the same image; latest is the release GitHub marks latest.
       - name: ci/resolve-server-image
         id: image
         env:
@@ -324,13 +326,35 @@ jobs:
           IMAGE: ${{ inputs.server_image }}
         run: |
           set -euo pipefail
-          if [ -z "$IMAGE" ]; then
-            if ! tag=$(e2e-test-stack/scripts/gh-api.sh repos/mattermost/mattermost/releases/latest --jq .tag_name 2>&1); then
-              echo "::error::the latest mattermost/mattermost release could not be read: ${tag}"
-              exit 1
-            fi
-            IMAGE="mattermost/mattermost-enterprise-edition:${tag#v}"
-          fi
+          case "$IMAGE" in
+            "" | master)
+              IMAGE="mattermostdevelopment/mattermost-enterprise-edition:master"
+              ;;
+            latest)
+              if ! tag=$(e2e-test-stack/scripts/gh-api.sh repos/mattermost/mattermost/releases/latest --jq .tag_name 2>&1); then
+                echo "::error::the latest mattermost/mattermost release could not be read: ${tag}"
+                exit 1
+              fi
+              IMAGE="mattermost/mattermost-enterprise-edition:${tag#v}"
+              ;;
+            esr)
+              # The newest patch of the newest minor any of whose stable releases' notes say "extended support release".
+              if ! rows=$(e2e-test-stack/scripts/gh-api.sh --paginate 'repos/mattermost/mattermost/releases?per_page=100' --jq '
+                .[] | select((.draft or .prerelease) | not)
+                | select((.tag_name // "") | test("^\\s*v?[0-9]+\\.[0-9]+\\.[0-9]+\\s*$"))
+                | "\(.tag_name | gsub("[\\sv]"; "")) \(if (.body // "") | ascii_downcase | contains("extended support release") then 1 else 0 end)"' 2>&1); then
+                echo "::error::the mattermost/mattermost releases could not be read: ${rows}"
+                exit 1
+              fi
+              version=$(awk '{ split($1, p, "."); minor[NR] = p[1] "." p[2]; v[NR] = $1; if ($2 == 1) esr[p[1] "." p[2]] = 1 }
+                END { for (i = 1; i <= NR; i++) if (minor[i] in esr) print v[i] }' <<<"$rows" | sort -V | tail -n 1)
+              if [ -z "$version" ]; then
+                echo "::error::no Extended Support Release among the mattermost/mattermost releases"
+                exit 1
+              fi
+              IMAGE="mattermost/mattermost-enterprise-edition:${version}"
+              ;;
+          esac
           repos='(mattermost|mattermostdevelopment)/mattermost-enterprise(-fips)?-edition'
           if ! [[ "$IMAGE" =~ ^((docker\.io|index\.docker\.io)/)?${repos}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "::error::the server image must be a tag of mattermost/ or mattermostdevelopment/ mattermost-enterprise-edition or mattermost-enterprise-fips-edition, e.g. mattermost/mattermost-enterprise-edition:10.11.3"
