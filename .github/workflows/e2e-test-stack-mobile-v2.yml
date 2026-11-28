@@ -40,7 +40,7 @@ on:
         description: "A commit SHA (7 to 40 hex characters) on mobile_test_branch to test; empty for the branch's head"
         required: false
         type: string
-        default: "d2ddaf15171125b65f3f88dcf708d496acc6a738"
+        default: "a250093196c378ff15e68fd0ef43b17135725a14"
       specs:
         description: "Space-separated specs relative to detox/ to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts; empty for every spec of the lane's Detox configuration"
         required: false
