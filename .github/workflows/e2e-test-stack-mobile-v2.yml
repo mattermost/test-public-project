@@ -282,11 +282,11 @@ jobs:
           echo "| Test commit | [\`${SHA:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${SHA}) on \`${BRANCH}\` |" >> "$GITHUB_STEP_SUMMARY"
 
       # The app is built from one commit and the tests run from another, so the two may differ only in the tests, the
-      # workflows and the Markdown docs, none of which the app is built from. Compare lists the files changed from the merge base to its head, so each way round covers one side;
-      # together they cover every path that differs. A rename counts both its paths.
+      # workflows and the Markdown docs, none of which the app is built from. The two trees are diffed with git, as the
+      # compare API lists at most 300 files; the fetch takes only the two commits' trees, no history and no file
+      # contents. Without rename detection a renamed file counts both its paths.
       - name: ci/check-app-files
         env:
-          GH_TOKEN: ${{ github.token }}
           BUILT: ${{ steps.artifact.outputs.sha }}
           TESTED: ${{ steps.test-commit.outputs.sha }}
         run: |
@@ -295,21 +295,27 @@ jobs:
             echo "The tests run from the build's commit"
             exit 0
           fi
-          app=""
-          for range in "${BUILT}...${TESTED}" "${TESTED}...${BUILT}"; do
-            if ! files=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/compare/${range}" \
-              --jq '.files // [] | [length, ([.[] | .filename, (.previous_filename // empty)] | unique | map(select(test("^(detox|\\.github)/|\\.md$") | not)) | join(" "))] | @tsv' 2>&1); then
-              echo "::error::${range} of ${MOBILE_REPOSITORY} could not be compared: ${files}"
-              exit 1
+          repo="${RUNNER_TEMP}/mobile-trees"
+          rm -rf "$repo"
+          git init -q "$repo"
+          fetched=false
+          for attempt in 1 2 3; do
+            if timeout 120 git -C "$repo" fetch -q --depth=1 --filter=blob:none --no-tags \
+              "https://github.com/${MOBILE_REPOSITORY}.git" "$BUILT" "$TESTED"; then
+              fetched=true
+              break
             fi
-            IFS=$'\t' read -r count paths <<< "$files"
-            # Compare lists at most 300 files; past that the rest are unknown.
-            if [ "$count" -ge 300 ]; then
-              echo "::error::${range} changes ${count} files or more, too many to check; use a build closer to the test commit"
-              exit 1
-            fi
-            app="${app:+${app} }${paths}"
+            [ "$attempt" -eq 3 ] || sleep $((attempt * 10))
           done
+          if [ "$fetched" != true ]; then
+            echo "::error::${BUILT} and ${TESTED} could not be fetched from ${MOBILE_REPOSITORY}"
+            exit 1
+          fi
+          if ! files=$(git -C "$repo" diff --no-renames --name-only "$BUILT" "$TESTED"); then
+            echo "::error::${BUILT} and ${TESTED} of ${MOBILE_REPOSITORY} could not be compared"
+            exit 1
+          fi
+          app=$(grep -vE '^(detox|\.github)/|\.md$' <<< "$files" | tr '\n' ' ' || true)
           if [ -n "${app// /}" ]; then
             echo "::error::the build's commit ${BUILT} and the test commit ${TESTED} differ outside detox/, .github/ and Markdown files: ${app}"
             exit 1
