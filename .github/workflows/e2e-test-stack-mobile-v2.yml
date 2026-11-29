@@ -1,6 +1,6 @@
 ---
 name: E2E Test Stack - Mobile v2
-run-name: "Mobile E2E v2 (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }} · ${{ inputs.specs != '' && 'selected specs' || startsWith(inputs.lane, 'maestro-') && 'default flows' || 'Detox configuration' }} · ${{ startsWith(inputs.lane, 'maestro-') && '1 server' || format('{0} worker(s)', inputs.parallelism) }}"
+run-name: "Mobile E2E v2 (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }} · ${{ inputs.specs != '' && 'selected specs' || startsWith(inputs.lane, 'maestro-') && 'default flows' || 'Detox configuration' }} · ${{ inputs.parallelism }} worker(s)"
 
 # By hand only: runs one lane of mattermost-mobile's Detox suite the way mobile's v2 templates do
 # (e2e-ios-template-v2.yml, e2e-android-template-v2.yml): one batch, a server per Test System IO worker (at least 3 on
@@ -13,11 +13,13 @@ run-name: "Mobile E2E v2 (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }
 # mobile-v2-<lane>.
 #
 # maestro-ios and maestro-android run mobile's Maestro suite as its v2 Maestro template does
-# (e2e-maestro-template-v2.yml): one batch of one server, whatever parallelism says, set up by the suite itself
-# (detox/maestro/setup, then fixtures/seed.ts) with no provisioning, its flows run by run_ci_batches.sh, and results
-# in this run's artifacts and job summary, not Test System IO. maestro-ios takes an ios-build-simulator-* artifact,
-# maestro-android the release APK of an android-maestro-build-files-* artifact, not Detox's android-build-files-*.
-# The test commit must have detox/maestro/setup, as e2e-tests-maestro-v2 does; the default branch does not.
+# (e2e-maestro-template-v2.yml): one batch, a server per Test System IO worker, each set up by the suite itself
+# (detox/maestro/setup, then fixtures/seed.ts) with no provisioning, and production Test System IO finding the flows,
+# leasing one at a time onto the workers, which run `maestro test` on it (through detox/maestro/scripts/tsio_maestro.sh),
+# and reporting Maestro's own results as mobile-v2-<lane>. maestro-ios takes an ios-build-simulator-*
+# artifact, maestro-android the release APK of an android-maestro-build-files-* artifact, not Detox's
+# android-build-files-*. The test commit must have detox/maestro/setup and detox/maestro/scripts/tsio_maestro.sh;
+# the default branch has neither.
 #
 # When the lane passes, or the run is cancelled, the batch is destroyed; when it fails, its logs are collected and
 # the batch is kept, so "Re-run failed jobs" re-runs the failed workers on it and then destroys it. The batch lives 4
@@ -49,12 +51,12 @@ on:
         type: string
         default: "4c0ee46bf529af4dbe5cc1c7b02ae3503f82c012"
       specs:
-        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, flow files or directories to run, e.g. maestro/flows/channels, where a config-gated flow runs only when named, empty for the default flows and the config-gated flows"
+        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, one flow file or directory, e.g. maestro/flows/channels, under which Test System IO finds the flows the lane runs, empty for every flow the lane runs"
         required: false
         type: string
         default: ""
       parallelism:
-        description: "Test System IO workers, 1 to 32, each on its own server; the Maestro lanes ignore it and run on one server"
+        description: "Test System IO workers, 1 to 32, each on its own server"
         required: false
         type: string
         default: "4"
@@ -76,7 +78,7 @@ on:
         type: string
         default: ""
       android_runner:
-        description: "Runner for the Android workers and the maestro-android job; only ubuntu-24.04 until this repository is granted a larger runner"
+        description: "Runner for the Android workers, Detox and Maestro; only ubuntu-24.04 until this repository is granted a larger runner"
         required: false
         type: string
         default: "ubuntu-24.04"
@@ -112,8 +114,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: e2e-test-stack/scripts
 
-      # mobile's e2e-test-setup.yml names a lane's batch <dt|ms>-<ios|ipad|andr>-<type>; here the type is v2. A Maestro
-      # lane runs on one server, so parallelism, which only the Detox lanes use, is not checked for it.
+      # mobile's e2e-test-setup.yml names a lane's batch <dt|ms>-<ios|ipad|andr>-<type>; here the type is v2.
       - name: ci/lane
         id: lane
         env:
@@ -131,7 +132,7 @@ jobs:
             *) echo "::error::unknown lane '${LANE}'"; exit 1 ;;
           esac
           framework=${LANE%%-*}
-          if [ "$framework" = detox ] && { ! [[ "$PARALLELISM" =~ ^[1-9][0-9]*$ ]] || [ "$PARALLELISM" -gt 32 ]; }; then
+          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]*$ ]] || [ "$PARALLELISM" -gt 32 ]; then
             echo "::error::parallelism must be a whole number from 1 to 32, got '${PARALLELISM}'"
             exit 1
           fi
@@ -303,8 +304,9 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "| Test commit | [\`${SHA:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${SHA}) on \`${BRANCH}\` |" >> "$GITHUB_STEP_SUMMARY"
 
-      # A Maestro lane has no provisioning: the suite's own detox/maestro/setup sets the server up, so a test commit
-      # without it fails here, before any server is created. The Maestro template checks it again, as mobile's does.
+      # A Maestro lane has no provisioning: the suite's own detox/maestro/setup sets each server up, and
+      # detox/maestro/scripts/tsio_maestro.sh runs each leased flow, so a test commit without either fails here,
+      # before any server is created. The Maestro template checks them again, as mobile's does.
       - name: ci/check-maestro-setup
         if: steps.lane.outputs.framework == 'maestro'
         env:
@@ -319,10 +321,12 @@ jobs:
             echo "::error::${LANE} needs a test commit with detox/maestro/setup, the Maestro suite's own server setup; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, such as e2e-tests-maestro-v2, with mobile_test_sha empty for its head or one of its commits that has it"
             exit 1
           fi
-          {
-            echo "| Maestro setup | \`detox/maestro/setup\` at the test commit |"
-            echo "| Servers | 1: ${LANE} ignores parallelism |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if ! type=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/contents/detox/maestro/scripts/tsio_maestro.sh?ref=${TESTED}" \
+            --jq .type 2>&1) || [ "$type" != file ]; then
+            echo "::error::${LANE} needs a test commit with detox/maestro/scripts/tsio_maestro.sh, which runs each flow Test System IO leases; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, with mobile_test_sha empty for its head or one of its commits that has it"
+            exit 1
+          fi
+          echo "| Maestro setup | \`detox/maestro/setup\` and \`detox/maestro/scripts/tsio_maestro.sh\` at the test commit |" >> "$GITHUB_STEP_SUMMARY"
 
       # The app is built from one commit and the tests run from another, so the two may differ only in the tests, the
       # workflows and the Markdown docs, none of which the app is built from. The two trees are diffed with git, as the
@@ -594,8 +598,8 @@ jobs:
     secrets:
       E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
 
-  # As mobile's maestro-ios and maestro-android: one server, set up by the Maestro suite itself; results are the
-  # lane's artifacts and job summary, not Test System IO. parallelism does not apply; specs picks the flows.
+  # As mobile's maestro-ios and maestro-android: a server per worker, each set up by the Maestro suite itself, and
+  # Test System IO leasing the flows specs picks onto the workers.
   lane-maestro:
     name: Maestro ${{ inputs.lane == 'maestro-ios' && 'iOS' || 'Android' }}
     needs: [resolve, app]
@@ -606,11 +610,15 @@ jobs:
       id-token: write
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-maestro.yml
     with:
+      lane: ${{ inputs.lane }}
       platform: ${{ needs.resolve.outputs.platform }}
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
+      branch: ${{ needs.resolve.outputs.test_branch }}
+      tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
       runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
+      parallelism: ${{ inputs.parallelism }}
       e2e_test_stack_account: ${{ inputs.account }}
       e2e_test_stack_channel: ${{ inputs.channel }}
       e2e_test_stack_server_image: ${{ needs.resolve.outputs.server_image }}
