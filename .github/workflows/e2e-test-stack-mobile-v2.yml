@@ -49,7 +49,7 @@ on:
         type: string
         default: "4c0ee46bf529af4dbe5cc1c7b02ae3503f82c012"
       specs:
-        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, flow files or directories to run, e.g. maestro/flows/channels, empty for the default flows and the config-gated flows"
+        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, flow files or directories to run, e.g. maestro/flows/channels, where a config-gated flow runs only when named, empty for the default flows and the config-gated flows"
         required: false
         type: string
         default: ""
