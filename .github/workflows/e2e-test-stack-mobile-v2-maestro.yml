@@ -4,14 +4,15 @@ name: E2E Test Stack - Mobile v2 Maestro
 # Maestro on e2e-test-stack, dispatched by Test System IO, for e2e-test-ci.yml's maestro-ios and maestro-android lanes:
 # one run per lane and one worker matrix, each worker with its own server as SITE_1. The flows are the leased units, and
 # Test System IO both orchestrates and reports them. begin finds the flows itself under detox/maestro/flows, less those
-# tagged in detox/maestro/config/tsio_exclude_tags.json for the platform: run_ci_batches.sh's flows plus the
-# config-gated flows its batches leave out. Each worker sets up its server the way the v1 lane's single job did
-# (detox/maestro/setup, then fixtures/seed.ts), boots one device, then dispatch-run leases flows onto it one at a time,
-# runs `maestro test` on each with the seeded values as --env, and reports Maestro's JUnit and screenshots. Test System
-# IO has no per-flow hook, so the `maestro` dispatch-run finds first on PATH is tsio_maestro.sh: it resets the app,
-# patches the config a gated flow needs and confirms the restore after it, and redacts the seeded secrets from
-# Maestro's output before dispatch-run reads or uploads it. The summary job's Test System IO result is the lane's
-# result; a lane where no flow passed fails. Matterwick's template and the v1 lanes are unchanged.
+# tagged in detox/maestro/config/tsio_exclude_tags.json for the platform and those under MAESTRO_EXCLUDE_PATHS:
+# run_ci_batches.sh's flows plus the config-gated flows its batches leave out. Each worker sets up its server the way
+# the v1 lane's single job did (detox/maestro/setup, then fixtures/seed.ts), boots one device, then dispatch-run leases
+# flows onto it one at a time, runs `maestro test` on each with the seed's env file as --env, and reports Maestro's
+# JUnit, debug output and screenshots. Around each flow, dispatch-run's pre-unit-command and post-unit-command run this
+# repository's e2e-test-stack/scripts/maestro-unit-hook.sh, which resets the app, patches the config a gated flow needs
+# and confirms the restore after it; dispatch-run scrubs the seeded secrets and the admin password (redact-env-keys)
+# from each flow's output before it reports or uploads it. The summary job's Test System IO result is the lane's
+# result; a lane where no flow passed fails (fail-if-no-passed). Matterwick's template and the v1 lanes are unchanged.
 #
 # create is the existing workflow. begin runs after create, because the orchestrator idles a run out while it waits
 # for the first lease.
@@ -21,7 +22,13 @@ name: E2E Test Stack - Mobile v2 Maestro
 # Called by e2e-test-stack-mobile-v2.yml, which re-uploads the app into this run, checks the commit under test
 # (commit_sha, a mattermost-mobile commit) and destroys the batch. Its jobs check out mattermost-mobile at commit_sha,
 # use this repository's create and sites copy, and report to production Test System IO under this repository, as
-# tsio_name. With specs, begin finds the flows under that one path instead of all of detox/maestro/flows.
+# tsio_name. With specs, begin finds the flows under those paths instead of all of detox/maestro/flows.
+#
+# test-public-project: this copy runs mattermost-test-system-io's cursor/maestro-hooks-318a branch (PR 156), and uses
+# its per-flow hooks, maestro-env-file, redact-env-keys, multi-path maestro-flow-path, maestro-exclude-paths and
+# fail-if-no-passed in place of mobile's tsio_maestro.sh wrapper, workflow glue and flow-count check. tsio_maestro.sh
+# still prints the --env list (`env`); maestro-unit-hook.sh mirrors its `test` per-flow steps and config_for_flow,
+# which must change with it.
 
 on:
   workflow_call:
@@ -48,7 +55,7 @@ on:
         type: string
         required: true
       specs:
-        description: "test-public-project: one flow file or flow directory under detox/maestro/flows, relative to detox/, e.g. maestro/flows/channels, where begin finds the flows the lane runs (Test System IO's maestro mode takes one path); empty for all of them"
+        description: "test-public-project: space-separated flow files or flow directories under detox/maestro/flows, relative to detox/, e.g. maestro/flows/channels maestro/flows/timezone, where begin finds the flows the lane runs; empty for all of them"
         type: string
         default: ""
       runner:
@@ -103,6 +110,10 @@ env:
   RUNNING_E2E: "true"
   # test-public-project: the repository every job checks out at commit_sha.
   MOBILE_REPOSITORY: mattermost/mattermost-mobile
+  # test-public-project: begin's maestro-exclude-paths, relative to detox/maestro. A worker has one device, and the
+  # multi_device flows need two (run_two_device.sh); tsio_exclude_tags.json also excludes every one of them on both
+  # platforms. Each glob is a directory followed by /**, as ci/check-specs reads them.
+  MAESTRO_EXCLUDE_PATHS: "flows/multi_device/**"
 
 jobs:
   prepare:
@@ -116,7 +127,7 @@ jobs:
       branch: ${{ steps.plan.outputs.branch }}
       identity: ${{ steps.plan.outputs.identity }}
       workers: ${{ steps.plan.outputs.workers }}
-      # test-public-project: begin's maestro-flow-path, relative to detox/maestro.
+      # test-public-project: begin's maestro-flow-path, space-separated paths relative to detox/maestro.
       flow-path: ${{ steps.flows.outputs.flow-path }}
     steps:
       - name: ci/check-inputs
@@ -170,10 +181,18 @@ jobs:
             echo "::error::the code under test predates Maestro on Test System IO; test a commit that contains detox/maestro/scripts/tsio_maestro.sh and detox/maestro/config/tsio_exclude_tags.json"
             exit 1
           fi
+          # test-public-project: what maestro-unit-hook.sh runs from the commit under test.
+          for script in apply_client_config_value.sh reset_ios_app.sh; do
+            if [ ! -f "detox/maestro/scripts/${script}" ]; then
+              echo "::error::the code under test has no detox/maestro/scripts/${script}, which the per-flow hook runs"
+              exit 1
+            fi
+          done
 
-      # test-public-project: specs must be one flow file or directory under detox/maestro/flows of the commit under
-      # test, checked before any server is created, with a flow file the lane would not run (an excluded tag) refused.
-      # The path is written once, canonical, so ./ and // can't name a flow twice.
+      # test-public-project: specs must be flow files or directories under detox/maestro/flows of the commit under
+      # test, checked before any server is created, with a path the lane would not run refused: a flow file with an
+      # excluded tag, or a path under MAESTRO_EXCLUDE_PATHS. Each path is written once, canonical, so ./ and // can't
+      # name a flow twice; begin queues a flow two paths both cover once.
       - name: ci/check-specs
         id: flows
         env:
@@ -187,34 +206,42 @@ jobs:
             echo "flow-path=flows" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ "${#specs[@]}" -gt 1 ]; then
-            echo "::error::specs takes one flow file or directory, as Test System IO's maestro mode finds flows under one path; got ${#specs[@]}"
-            exit 1
-          fi
-          spec=${specs[0]}
-          if ! [[ "$spec" =~ ^maestro/flows/[A-Za-z0-9._/-]+$ ]] || [[ "$spec" == *..* ]]; then
-            echo "::error::specs must be a path under maestro/flows/, relative to detox/, e.g. maestro/flows/channels or maestro/flows/channels/channel_bookmark_link_external.yml; got '${spec}'"
-            exit 1
-          fi
-          canonical=$(realpath -m -s --relative-to=detox "detox/${spec}")
-          if ! [[ "$canonical" == maestro/flows/?* ]]; then
-            echo "::error::specs must be a path under maestro/flows/, relative to detox/; got '${spec}'"
-            exit 1
-          fi
-          flow="detox/${canonical}"
-          if [ -f "$flow" ] && [[ "$flow" == *.yml ]]; then
-            excluded=$(jq -r --arg p "$PLATFORM" '.[$p][]' detox/maestro/config/tsio_exclude_tags.json)
-            tags=$(awk '/^tags:/{found=1; next} found{if (!/^  - /) exit; print $2}' "$flow")
-            if [ -n "$tags" ] && grep -qxF -f <(echo "$excluded") <<< "$tags"; then
-              echo "::error::${flow} has a tag detox/maestro/config/tsio_exclude_tags.json excludes on ${PLATFORM}, so the lane does not run it"
+          read -r -a exclude_paths <<< "$MAESTRO_EXCLUDE_PATHS"
+          excluded=$(jq -r --arg p "$PLATFORM" '.[$p][]' detox/maestro/config/tsio_exclude_tags.json)
+          paths=()
+          for spec in "${specs[@]}"; do
+            if ! [[ "$spec" =~ ^maestro/flows/[A-Za-z0-9._/-]+$ ]] || [[ "$spec" == *..* ]]; then
+              echo "::error::specs must be paths under maestro/flows/, relative to detox/, e.g. maestro/flows/channels or maestro/flows/channels/channel_bookmark_link_external.yml; got '${spec}'"
               exit 1
             fi
-          elif [ ! -d "$flow" ]; then
-            echo "::error::${flow} is neither a flow directory nor a .yml flow at the commit under test"
-            exit 1
-          fi
-          echo "Flows: under ${flow}"
-          echo "flow-path=${canonical#maestro/}" >> "$GITHUB_OUTPUT"
+            canonical=$(realpath -m -s --relative-to=detox "detox/${spec}")
+            if ! [[ "$canonical" == maestro/flows/?* ]]; then
+              echo "::error::specs must be paths under maestro/flows/, relative to detox/; got '${spec}'"
+              exit 1
+            fi
+            flow="detox/${canonical}"
+            path=${canonical#maestro/}
+            for glob in "${exclude_paths[@]}"; do
+              dir=${glob%/\*\*}
+              if [ "$path" = "$dir" ] || [[ "$path" == "$dir"/* ]]; then
+                echo "::error::${flow} is under ${glob}, which MAESTRO_EXCLUDE_PATHS excludes, so the lane does not run it"
+                exit 1
+              fi
+            done
+            if [ -f "$flow" ] && [[ "$flow" == *.yml ]]; then
+              tags=$(awk '/^tags:/{found=1; next} found{if (!/^  - /) exit; print $2}' "$flow")
+              if [ -n "$tags" ] && grep -qxF -f <(echo "$excluded") <<< "$tags"; then
+                echo "::error::${flow} has a tag detox/maestro/config/tsio_exclude_tags.json excludes on ${PLATFORM}, so the lane does not run it"
+                exit 1
+              fi
+            elif [ ! -d "$flow" ]; then
+              echo "::error::${flow} is neither a flow directory nor a .yml flow at the commit under test"
+              exit 1
+            fi
+            echo "Flows: under ${flow}"
+            paths+=("$path")
+          done
+          echo "flow-path=$(printf '%s\n' "${paths[@]}" | sort -u | paste -sd ' ')" >> "$GITHUB_OUTPUT"
 
       # One server per worker: a worker uses only its own SITE_1.
       # test-public-project: the identity is this repository's, named tsio_name, with the mobile commit and branch.
@@ -351,11 +378,14 @@ jobs:
           post-pending-commit-status: "false"
           duration-base-branch: ""
           idle-timeout-ms: "5400000"
-          lease-timeout-ms: "1800000"
+          # test-public-project: a flow's pre-unit-command, run and post-unit-command, at most 8 + 25 + 8 minutes, with
+          # room for /complete, before its lease is reclaimed.
+          lease-timeout-ms: "2700000"
           maestro-dir: detox/maestro
-          # test-public-project: specs' one path, or flows.
+          # test-public-project: specs' paths, or flows.
           maestro-flow-path: ${{ needs.prepare.outputs.flow-path }}
           maestro-exclude-tags: ${{ steps.exclude.outputs.tags }}
+          maestro-exclude-paths: ${{ env.MAESTRO_EXCLUDE_PATHS }}
 
   dispatch-run-ios:
     name: dispatch-run-${{ inputs.lane }}-${{ matrix.worker }}
@@ -384,11 +414,14 @@ jobs:
           persist-credentials: false
 
       # This run's commit, not the commit under test, as in the Detox v2 templates.
+      # test-public-project: with e2e-test-stack/scripts, for dispatch-run's per-flow hook.
       - name: ci/e2e-test-stack-actions
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           path: .e2e-test-stack-actions
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            e2e-test-stack/scripts
           persist-credentials: false
 
       # This worker's server as SITE_1, with its admin, and E2E_PIPELINE=v2. Leaves Node 26 set up;
@@ -530,7 +563,8 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           npx tsx fixtures/seed.ts
 
-      # Maestro prints its arguments and flow output to the job log, which dispatch-run streams.
+      # Maestro prints its arguments and flow output to the job log, which dispatch-run streams. dispatch-run masks its
+      # redact-env-keys only once it starts; this covers the steps before it, and SYNC_TOKEN, which it cannot name.
       - name: ci/mask-seeded-secrets
         run: |
           set -euo pipefail
@@ -599,62 +633,71 @@ jobs:
           echo "::error::Simulator could not connect to $SITE_1_URL after 3 attempts. This is an environment failure (TLS/DNS/server), not a test failure — check build/sim-device.log for NSURLErrorDomain -1200 or 'Cancelled during verify block' before touching any flow."
           exit 1
 
-      # dispatch-run's maestro-env: the seeded values and the CI settings the flows read, as run_ci_batches.sh
-      # passes them. Masked above, as dispatch-run passes them on Maestro's command line.
+      # dispatch-run's maestro-env: the CI settings the flows read, as run_ci_batches.sh passes them, from
+      # tsio_maestro.sh env's list less the seed's keys, which dispatch-run reads from the seed's file itself
+      # (maestro-env-file), so no seeded secret is a step input the job log prints. The iOS hook reinstalls the app
+      # before every flow it lets run, so the flows skip clearState (MAESTRO_APP_RESET_BY_RUNNER).
       - name: ci/maestro-env
         id: maestro-env
         env:
           PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
+          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|')
           delimiter="MAESTRO_ENV_$(openssl rand -hex 16)"
           {
             echo "env<<${delimiter}"
-            bash detox/maestro/scripts/tsio_maestro.sh env --platform "$PLATFORM"
+            bash detox/maestro/scripts/tsio_maestro.sh env --platform "$PLATFORM" | grep -vE "^(${seeded})="
+            if [ "$PLATFORM" = ios ]; then
+              echo "MAESTRO_APP_RESET_BY_RUNNER=true"
+            fi
             echo "${delimiter}"
           } >> "$GITHUB_OUTPUT"
 
-      # dispatch-run runs `maestro test ...` from PATH; this one is `tsio_maestro.sh test ...`, which runs
-      # ~/.maestro/bin/maestro, the Maestro whose version the steps above checked.
-      - name: ci/maestro-tsio-shim
-        run: |
-          set -euo pipefail
-          shim_dir="${RUNNER_TEMP}/maestro-tsio-bin"
-          mkdir -p "$shim_dir"
-          printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "${GITHUB_WORKSPACE}/detox/maestro/scripts/tsio_maestro.sh" > "${shim_dir}/maestro"
-          chmod +x "${shim_dir}/maestro"
-          echo "$shim_dir" >> "$GITHUB_PATH"
+      # dispatch-run runs `maestro test ...` from PATH: the Maestro whose version the steps above checked.
+      - name: ci/maestro-path
+        run: echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
 
-      # test-public-project: production Test System IO, as in begin.
+      # test-public-project: production Test System IO, as in begin. The hooks get MAESTRO_HOOK_* from this step's env.
       - name: ci/dispatch-run
         timeout-minutes: 100
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
+          MAESTRO_HOOK_PLATFORM: ios
+          MAESTRO_HOOK_DEVICE: ${{ env.SIMULATOR_ID }}
         uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"
           composite-identity: ${{ needs.prepare.outputs.identity }}
           repo-dir: ${{ github.workspace }}
-          # Under build/, so the redaction below covers Maestro's JUnit, screenshots and debug output before build/ is
-          # uploaded.
+          # Under build/, so the redaction below also covers Maestro's JUnit, screenshots and debug output before build/
+          # is uploaded.
           artifacts-root: ${{ github.workspace }}/build/maestro-artifacts
           github-token: ${{ github.token }}
           gh-job-name: dispatch-run-${{ inputs.lane }}-${{ matrix.worker }}
           maestro-dir: detox/maestro
+          maestro-env-file: detox/maestro/.maestro-test-env.sh
           maestro-env: ${{ steps.maestro-env.outputs.env }}
-          # Under lease-timeout-ms, so a hung flow is reported interrupted before its lease is reclaimed.
+          # The single-user seed writes no SYNC_TOKEN, and a name with no value fails the worker; the redaction below
+          # covers it in build/.
+          redact-env-keys: ADMIN_TOKEN TEST_USER_PASSWORD ADMIN_PASSWORD
+          pre-unit-command: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh pre
+          post-unit-command: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh post
+          # A patch or restore whose save timed out waits out the server's 300 s write timeout before it is confirmed.
+          unit-hook-timeout-ms: "480000"
+          # Under lease-timeout-ms with both hooks, so a hung flow is reported interrupted before its lease is reclaimed.
           maestro-timeout-ms: "1500000"
           maestro-platform: ios
           maestro-device: ${{ env.SIMULATOR_ID }}
 
-      # A flow killed at maestro-timeout-ms never restores its config; the next flow on this worker confirms it
-      # first, and this step does after the last. The server is this worker's alone, so a restore that stays
-      # unconfirmed here affects no flow and only warns.
+      # post-unit-command restores a flow's config after every flow, a killed one too, but a restore it could not
+      # confirm stays pending; the next flow on this worker confirms it first, and this step does after the last. The
+      # server is this worker's alone, so a restore that stays unconfirmed here affects no flow and only warns.
       - name: ci/maestro-restore-config
         if: always() && hashFiles('detox/maestro/.maestro-test-env.sh') != ''
         continue-on-error: true
-        run: bash detox/maestro/scripts/tsio_maestro.sh restore
+        run: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh restore
 
       - name: Stop iOS Simulator device log capture
         if: always()
@@ -695,11 +738,13 @@ jobs:
 
       - name: Redact seeded secrets from build/
         id: redact-secrets
-        # Maestro gets these through --env, and its debug output (commands-*.json, maestro.log) can hold them. build/
-        # is uploaded below, so each is replaced there first; the upload waits for this step, which fails when a scan
-        # cannot finish or a value survives. A value under 8 characters fails the step too: replacing a short common
-        # string would corrupt unrelated files, and leaving it in would upload it. The seed generates a 26-character
-        # token and a 32-character password, but TEST_USER_PASSWORD can also come from the environment.
+        # Maestro gets these through --env, and its debug output (commands-*.json, maestro.log) can hold them.
+        # dispatch-run scrubs each flow's output (redact-env-keys) before it uploads it, but not the device logs beside
+        # it or SYNC_TOKEN. build/ is uploaded below, so each is replaced there first; the upload waits for this step,
+        # which fails when a scan cannot finish or a value survives. A value under 8 characters fails the step too:
+        # replacing a short common string would corrupt unrelated files, and leaving it in would upload it. The seed
+        # generates a 26-character token and a 32-character password, but TEST_USER_PASSWORD can also come from the
+        # environment.
         if: always()
         run: |
           set -euo pipefail
@@ -777,11 +822,14 @@ jobs:
           persist-credentials: false
 
       # This run's commit, not the commit under test, as in the Detox v2 templates.
+      # test-public-project: with e2e-test-stack/scripts, for dispatch-run's per-flow hook.
       - name: ci/e2e-test-stack-actions
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           path: .e2e-test-stack-actions
-          sparse-checkout: .github/actions
+          sparse-checkout: |
+            .github/actions
+            e2e-test-stack/scripts
           persist-credentials: false
 
       # This worker's server as SITE_1, with its admin, and E2E_PIPELINE=v2. Leaves Node 26 set up;
@@ -870,7 +918,8 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           npx tsx fixtures/seed.ts
 
-      # Maestro prints its arguments and flow output to the job log, which dispatch-run streams.
+      # Maestro prints its arguments and flow output to the job log, which dispatch-run streams. dispatch-run masks its
+      # redact-env-keys only once it starts; this covers the steps before it, and SYNC_TOKEN, which it cannot name.
       - name: ci/mask-seeded-secrets
         run: |
           set -euo pipefail
@@ -1049,62 +1098,71 @@ jobs:
           echo $! > build/android-logcat.pid
           echo "==> logcat capture started (pid $(cat build/android-logcat.pid))"
 
-      # dispatch-run's maestro-env: the seeded values and the CI settings the flows read, as run_ci_batches.sh
-      # passes them. Masked above, as dispatch-run passes them on Maestro's command line.
+      # dispatch-run's maestro-env: the CI settings the flows read, as run_ci_batches.sh passes them, from
+      # tsio_maestro.sh env's list less the seed's keys, which dispatch-run reads from the seed's file itself
+      # (maestro-env-file), so no seeded secret is a step input the job log prints. The iOS hook reinstalls the app
+      # before every flow it lets run, so the flows skip clearState (MAESTRO_APP_RESET_BY_RUNNER).
       - name: ci/maestro-env
         id: maestro-env
         env:
           PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
+          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|')
           delimiter="MAESTRO_ENV_$(openssl rand -hex 16)"
           {
             echo "env<<${delimiter}"
-            bash detox/maestro/scripts/tsio_maestro.sh env --platform "$PLATFORM"
+            bash detox/maestro/scripts/tsio_maestro.sh env --platform "$PLATFORM" | grep -vE "^(${seeded})="
+            if [ "$PLATFORM" = ios ]; then
+              echo "MAESTRO_APP_RESET_BY_RUNNER=true"
+            fi
             echo "${delimiter}"
           } >> "$GITHUB_OUTPUT"
 
-      # dispatch-run runs `maestro test ...` from PATH; this one is `tsio_maestro.sh test ...`, which runs
-      # ~/.maestro/bin/maestro, the Maestro whose version the steps above checked.
-      - name: ci/maestro-tsio-shim
-        run: |
-          set -euo pipefail
-          shim_dir="${RUNNER_TEMP}/maestro-tsio-bin"
-          mkdir -p "$shim_dir"
-          printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "${GITHUB_WORKSPACE}/detox/maestro/scripts/tsio_maestro.sh" > "${shim_dir}/maestro"
-          chmod +x "${shim_dir}/maestro"
-          echo "$shim_dir" >> "$GITHUB_PATH"
+      # dispatch-run runs `maestro test ...` from PATH: the Maestro whose version the steps above checked.
+      - name: ci/maestro-path
+        run: echo "${HOME}/.maestro/bin" >> "$GITHUB_PATH"
 
-      # test-public-project: production Test System IO, as in begin.
+      # test-public-project: production Test System IO, as in begin. The hooks get MAESTRO_HOOK_* from this step's env.
       - name: ci/dispatch-run
         timeout-minutes: 100
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
+          MAESTRO_HOOK_PLATFORM: android
+          MAESTRO_HOOK_DEVICE: ""
         uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"
           composite-identity: ${{ needs.prepare.outputs.identity }}
           repo-dir: ${{ github.workspace }}
-          # Under build/, so the redaction below covers Maestro's JUnit, screenshots and debug output before build/ is
-          # uploaded.
+          # Under build/, so the redaction below also covers Maestro's JUnit, screenshots and debug output before build/
+          # is uploaded.
           artifacts-root: ${{ github.workspace }}/build/maestro-artifacts
           github-token: ${{ github.token }}
           gh-job-name: dispatch-run-${{ inputs.lane }}-${{ matrix.worker }}
           maestro-dir: detox/maestro
+          maestro-env-file: detox/maestro/.maestro-test-env.sh
           maestro-env: ${{ steps.maestro-env.outputs.env }}
-          # Under lease-timeout-ms, so a hung flow is reported interrupted before its lease is reclaimed.
+          # The single-user seed writes no SYNC_TOKEN, and a name with no value fails the worker; the redaction below
+          # covers it in build/.
+          redact-env-keys: ADMIN_TOKEN TEST_USER_PASSWORD ADMIN_PASSWORD
+          pre-unit-command: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh pre
+          post-unit-command: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh post
+          # A patch or restore whose save timed out waits out the server's 300 s write timeout before it is confirmed.
+          unit-hook-timeout-ms: "480000"
+          # Under lease-timeout-ms with both hooks, so a hung flow is reported interrupted before its lease is reclaimed.
           maestro-timeout-ms: "1500000"
           maestro-platform: android
           maestro-device: ""
 
-      # A flow killed at maestro-timeout-ms never restores its config; the next flow on this worker confirms it
-      # first, and this step does after the last. The server is this worker's alone, so a restore that stays
-      # unconfirmed here affects no flow and only warns.
+      # post-unit-command restores a flow's config after every flow, a killed one too, but a restore it could not
+      # confirm stays pending; the next flow on this worker confirms it first, and this step does after the last. The
+      # server is this worker's alone, so a restore that stays unconfirmed here affects no flow and only warns.
       - name: ci/maestro-restore-config
         if: always() && hashFiles('detox/maestro/.maestro-test-env.sh') != ''
         continue-on-error: true
-        run: bash detox/maestro/scripts/tsio_maestro.sh restore
+        run: bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh restore
 
       - name: Stop Android logcat capture
         if: always()
@@ -1138,11 +1196,13 @@ jobs:
 
       - name: Redact seeded secrets from build/
         id: redact-secrets
-        # Maestro gets these through --env, and its debug output (commands-*.json, maestro.log) can hold them. build/
-        # is uploaded below, so each is replaced there first; the upload waits for this step, which fails when a scan
-        # cannot finish or a value survives. A value under 8 characters fails the step too: replacing a short common
-        # string would corrupt unrelated files, and leaving it in would upload it. The seed generates a 26-character
-        # token and a 32-character password, but TEST_USER_PASSWORD can also come from the environment.
+        # Maestro gets these through --env, and its debug output (commands-*.json, maestro.log) can hold them.
+        # dispatch-run scrubs each flow's output (redact-env-keys) before it uploads it, but not the device logs beside
+        # it or SYNC_TOKEN. build/ is uploaded below, so each is replaced there first; the upload waits for this step,
+        # which fails when a scan cannot finish or a value survives. A value under 8 characters fails the step too:
+        # replacing a short common string would corrupt unrelated files, and leaving it in would upload it. The seed
+        # generates a 26-character token and a 32-character password, but TEST_USER_PASSWORD can also come from the
+        # environment.
         if: always()
         run: |
           set -euo pipefail
@@ -1217,17 +1277,5 @@ jobs:
           fail-on-test-failures: "true"
           ref-branch: ${{ needs.prepare.outputs.branch }}
           image-tag: ${{ inputs.e2e_test_stack_server_image }}
-
-      # Test System IO's summary fails a run with a failed or missing flow, not one where every flow skipped (a flow
-      # whose JUnit has no test case counts as skipped), and has no option to; a run where none passed tested nothing.
-      - name: ci/check-flows-passed
-        if: always() && steps.summary.outcome != 'skipped'
-        env:
-          PASSED: ${{ steps.summary.outputs.passed }}
-          TOTAL: ${{ steps.summary.outputs.total_specs }}
-        run: |
-          if ! [[ "$PASSED" =~ ^[0-9]+$ ]] || [ "$PASSED" -lt 1 ]; then
-            echo "::error::NO FLOWS PASSED: Test System IO reports ${PASSED:-no} passed flow(s) of ${TOTAL:-an unknown number}"
-            exit 1
-          fi
-          echo "==> ${PASSED} flow(s) passed of ${TOTAL}"
+          # A run where every flow skipped (a flow whose JUnit has no test case counts as skipped) tested nothing.
+          fail-if-no-passed: "true"

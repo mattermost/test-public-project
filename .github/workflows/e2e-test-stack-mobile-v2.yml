@@ -15,8 +15,8 @@ run-name: "Mobile E2E v2 (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }
 # maestro-ios and maestro-android run mobile's Maestro suite as its v2 Maestro template does
 # (e2e-maestro-template-v2.yml): one batch, a server per Test System IO worker, each set up by the suite itself
 # (detox/maestro/setup, then fixtures/seed.ts) with no provisioning, and production Test System IO finding the flows,
-# leasing one at a time onto the workers, which run `maestro test` on it (through detox/maestro/scripts/tsio_maestro.sh),
-# and reporting Maestro's own results as mobile-v2-<lane>. maestro-ios takes an ios-build-simulator-*
+# leasing one at a time onto the workers, which run `maestro test` on it between per-flow hooks
+# (e2e-test-stack/scripts/maestro-unit-hook.sh), and reporting Maestro's own results as mobile-v2-<lane>. maestro-ios takes an ios-build-simulator-*
 # artifact, maestro-android the release APK of an android-maestro-build-files-* artifact, not Detox's
 # android-build-files-*. The test commit must have detox/maestro/setup and detox/maestro/scripts/tsio_maestro.sh;
 # the default branch has neither.
@@ -51,7 +51,7 @@ on:
         type: string
         default: "4c0ee46bf529af4dbe5cc1c7b02ae3503f82c012"
       specs:
-        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, one flow file or directory, e.g. maestro/flows/channels, under which Test System IO finds the flows the lane runs, empty for every flow the lane runs"
+        description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, flow files or directories, e.g. maestro/flows/channels maestro/flows/timezone, under which Test System IO finds the flows the lane runs, empty for every flow the lane runs"
         required: false
         type: string
         default: ""
@@ -305,7 +305,7 @@ jobs:
           echo "| Test commit | [\`${SHA:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${SHA}) on \`${BRANCH}\` |" >> "$GITHUB_STEP_SUMMARY"
 
       # A Maestro lane has no provisioning: the suite's own detox/maestro/setup sets each server up, and
-      # detox/maestro/scripts/tsio_maestro.sh runs each leased flow, so a test commit without either fails here,
+      # detox/maestro/scripts/tsio_maestro.sh lists each flow's --env, so a test commit without either fails here,
       # before any server is created. The Maestro template checks them again, as mobile's does.
       - name: ci/check-maestro-setup
         if: steps.lane.outputs.framework == 'maestro'
@@ -323,7 +323,7 @@ jobs:
           fi
           if ! type=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/contents/detox/maestro/scripts/tsio_maestro.sh?ref=${TESTED}" \
             --jq .type 2>&1) || [ "$type" != file ]; then
-            echo "::error::${LANE} needs a test commit with detox/maestro/scripts/tsio_maestro.sh, which runs each flow Test System IO leases; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, with mobile_test_sha empty for its head or one of its commits that has it"
+            echo "::error::${LANE} needs a test commit with detox/maestro/scripts/tsio_maestro.sh, which lists the --env each leased flow gets; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, with mobile_test_sha empty for its head or one of its commits that has it"
             exit 1
           fi
           echo "| Maestro setup | \`detox/maestro/setup\` and \`detox/maestro/scripts/tsio_maestro.sh\` at the test commit |" >> "$GITHUB_STEP_SUMMARY"
