@@ -732,6 +732,9 @@ jobs:
           unit-hook-timeout-ms: "480000"
           # Under lease-timeout-ms with both hooks, so a hung flow is reported interrupted before its lease is reclaimed.
           maestro-timeout-ms: "1500000"
+          # test-public-project: stops leasing in time for the last flow under the step's 100 minutes. A Maestro run is
+          # not killed at the deadline, so a flow leased at minute 55 has up to 8 + 25 + 8 minutes and the upload left.
+          deadline-minutes: "55"
           maestro-platform: ios
           maestro-device: ${{ env.SIMULATOR_ID }}
 
@@ -1197,6 +1200,9 @@ jobs:
           unit-hook-timeout-ms: "480000"
           # Under lease-timeout-ms with both hooks, so a hung flow is reported interrupted before its lease is reclaimed.
           maestro-timeout-ms: "1500000"
+          # test-public-project: stops leasing in time for the last flow under the step's 100 minutes. A Maestro run is
+          # not killed at the deadline, so a flow leased at minute 55 has up to 8 + 25 + 8 minutes and the upload left.
+          deadline-minutes: "55"
           maestro-platform: android
           maestro-device: ""
 
