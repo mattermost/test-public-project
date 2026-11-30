@@ -429,7 +429,9 @@ jobs:
           duration-base-branch: ""
           idle-timeout-ms: "5400000"
           # test-public-project: a flow's pre-unit-command, run and post-unit-command, at most 8 + 25 + 8 minutes, with
-          # room for /complete, before its lease is reclaimed.
+          # room for /complete, before its lease is reclaimed. dispatch-run cuts the pre hook and the run to leave the
+          # post hook its unit-hook-timeout-ms and 30 s for reporting inside the lease; 45 minutes keeps that cut from
+          # ever shortening them.
           lease-timeout-ms: "2700000"
           maestro-dir: detox/maestro
           # test-public-project: specs' paths, or flows.
