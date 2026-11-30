@@ -407,9 +407,10 @@ jobs:
               echo
               while IFS= read -r flow; do printf -- '- %s\n' "$flow"; done < "$owned"
             } >> "$GITHUB_STEP_SUMMARY"
-            # Fails here, with the reason, when nothing would be left to run.
+            # A named flow file that is owned is left out like the rest; this fails only when nothing would be left
+            # to run.
             node "$select" --maestro-dir detox/maestro --exclude-tags "$TAGS" --exclude-paths "$exclude" \
-              "${paths[@]}" > /dev/null
+              --drop-excluded-files "${paths[@]}" > /dev/null
           fi
           echo "exclude-paths=${exclude}" >> "$GITHUB_OUTPUT"
 

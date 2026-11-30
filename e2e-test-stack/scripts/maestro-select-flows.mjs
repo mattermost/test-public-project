@@ -5,10 +5,13 @@
 // flows, flows whose `tags:` (block or inline list) share a tag with --exclude-tags, and flows matching an
 // --exclude-paths glob. Keep it in step with that file.
 //
-// Usage: maestro-select-flows.mjs --maestro-dir DIR [--exclude-tags a,b] [--exclude-paths "glob ..."] PATH...
+// Usage: maestro-select-flows.mjs --maestro-dir DIR [--exclude-tags a,b] [--exclude-paths "glob ..."]
+//          [--drop-excluded-files] PATH...
 //   Each PATH is relative to DIR: a flow directory, walked recursively, or one flow file. Prints the queue, one flow
 //   per line, relative to DIR. Fails when a PATH is missing, a flow file PATH would not be queued (with the reason), or
-//   the queue is empty, so the lane is refused before begin finds nothing to run.
+//   the queue is empty, so the lane is refused before begin finds nothing to run. With --drop-excluded-files, a flow
+//   file PATH that would not be queued is left out, as begin leaves it out, and only an empty queue fails: for
+//   exclusions the lane adds after the caller's PATHs were checked.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +26,7 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { maestroDir: '', excludeTags: [], excludePaths: [], paths: [] };
+  const opts = { maestroDir: '', excludeTags: [], excludePaths: [], dropExcludedFiles: false, paths: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
@@ -37,6 +40,7 @@ function parseArgs(argv) {
         .map((t) => t.trim())
         .filter(Boolean);
     else if (arg === '--exclude-paths') opts.excludePaths = value().split(/\s+/).filter(Boolean);
+    else if (arg === '--drop-excluded-files') opts.dropExcludedFiles = true;
     else if (arg.startsWith('--')) fail(`unknown option ${arg}`);
     else opts.paths.push(arg);
   }
@@ -124,8 +128,9 @@ function main() {
       if (!FLOW_RE.test(target)) fail(`${target} is a file but not a *.yml or *.yaml flow`);
       const rel = path.relative(opts.maestroDir, target).split(path.sep).join('/');
       const reason = dropReason(target, rel, opts, excluded);
-      if (reason) fail(`${target} ${reason}, so the lane does not run it`);
-      out.add(rel);
+      if (!reason) out.add(rel);
+      else if (opts.dropExcludedFiles) console.error(`==> Leaving out ${rel}: it ${reason}`);
+      else fail(`${target} ${reason}, so the lane does not run it`);
     } else if (stat.isDirectory()) {
       walk(target, opts.maestroDir, opts, excluded, out);
     } else {
