@@ -17,6 +17,11 @@ name: E2E Test Stack - Mobile v2 Maestro
 # create is the existing workflow. begin runs after create, because the orchestrator idles a run out while it waits
 # for the first lease.
 #
+# A flow that fails its retest leaves the workers green and fails summary. Run it again with "Re-run all jobs", which
+# registers a new Test System IO run on a new batch (the identity carries the run attempt). "Re-run failed jobs" keeps
+# prepare's identity and begin's run: summary reads the same results, and a re-run worker finds no flow left to lease.
+# It only helps when workers failed before every flow was reported.
+#
 # test-public-project: mattermost-mobile's .github/workflows/e2e-maestro-template-v2.yml (b2b432334, on
 # cursor/maestro-v2-tsio-84f4 for e2e-tests-maestro-v2), copied as is but for the lines marked "test-public-project:".
 # Called by e2e-test-stack-mobile-v2.yml, which re-uploads the app into this run, checks the commit under test

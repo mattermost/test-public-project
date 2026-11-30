@@ -22,8 +22,10 @@ run-name: "Mobile E2E v2 (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }
 # the default branch has neither.
 #
 # When the lane passes, or the run is cancelled, the batch is destroyed; when it fails, its logs are collected and
-# the batch is kept, so "Re-run failed jobs" re-runs the failed workers on it and then destroys it. The batch lives 4
-# hours from create, so a re-run must start well within that.
+# the batch is kept until its 4-hour TTL. To run failed tests again, use "Re-run all jobs": the new attempt creates its
+# own batch and registers a new Test System IO run, as each run's identity carries its attempt. "Re-run failed jobs"
+# keeps the attempt's batch and Test System IO run, so it only helps when workers failed before every test was
+# reported (an infrastructure failure, within the batch's TTL); a test that already has a result is not run again.
 #
 # Jobs marked "test-public-project:" exist only to run mobile's lane here; the others mirror a job in mobile's
 # e2e-test-ci.yml, named in their comment.
@@ -628,8 +630,8 @@ jobs:
       E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
 
   # As mobile's results and destroy, for one lane: the lane failed or timed out, so collect every server's logs and
-  # keep the batch until its TTL, so "Re-run failed jobs" uses it. A lane that failed before create leaves no batch,
-  # and the logs step finds no server.
+  # keep the batch until its TTL, for a "Re-run failed jobs" of workers that failed before every test was reported. A lane
+  # that failed before create leaves no batch, and the logs step finds no server.
   logs:
     needs: [resolve, lane-ios, lane-android, lane-maestro]
     if: >-
