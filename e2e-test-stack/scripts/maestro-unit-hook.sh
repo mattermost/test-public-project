@@ -16,6 +16,14 @@
 #            next flow's patch; it runs after a failed pre and a flow killed at maestro-timeout-ms too, and the pending
 #            marker stays until a restore is confirmed
 #   restore  confirms a pending restore, for the worker's last step
+#   owned-flows <platform> <out-file>
+#            for dispatch-begin, before anything is leased: reads the queue's flows from stdin and writes to out-file
+#            the config-gated ones whose setting this installation owns, with a notice for each, so begin leaves them
+#            out (maestro-exclude-paths) and they are not run rather than failed. Owned means what makes
+#            apply_client_config_value.sh exit 3: ExperimentalSettings.RestrictSystemAdmin, or a patched field set by
+#            environment variable. It asks SITE_1_URL as ADMIN_USERNAME, signing in and out; every server of a batch
+#            runs the same image and environment. When it cannot tell, it warns and leaves the flow queued, and pre
+#            still refuses to run it.
 # A failed pre reports the flow failed without running it, a failed post fails the flow; dispatch-run gives the reason
 # and this script's output. Each worker owns its server, so a flow's config only has to be restored before that
 # worker's next flow.
@@ -38,7 +46,7 @@ ENV_FILE="${MAESTRO_TEST_ENV_FILE:-$MAESTRO_DIR/.maestro-test-env.sh}"
 MAESTRO_APP_ID="${MAESTRO_APP_ID:-com.mattermost.rnbeta}"
 
 usage() {
-  echo "usage: $0 pre | post | restore" >&2
+  echo "usage: $0 pre | post | restore | owned-flows <platform> <out-file>" >&2
   exit 2
 }
 
@@ -203,9 +211,67 @@ run_restore() {
   restore_pending
 }
 
+# Whether the patch's fields are owned by this installation: RestrictSystemAdmin, given the /api/v4/config body, or
+# any patched field set in the /api/v4/config/environment body.
+patch_owned() {
+  local patch=$1 config=$2 environment=$3
+  jq -en --argjson patch "$patch" --argjson config "$config" --argjson environment "$environment" '
+    ($config.ExperimentalSettings.RestrictSystemAdmin == true)
+    or ([$patch | to_entries[] | .key as $section | .value | keys[] | $environment[$section][.] // false] | any)
+  ' > /dev/null
+}
+
+api() {
+  curl -fsS --connect-timeout 5 --max-time 30 "$@"
+}
+
+run_owned_flows() {
+  local platform=${1:-} out=${2:-}
+  [[ ( "$platform" == ios || "$platform" == android ) && -n "$out" ]] || usage
+  : > "$out"
+  local flow gated=()
+  while IFS= read -r flow; do
+    [[ -n "$flow" ]] || continue
+    if config_for_flow "$flow" "$platform"; then
+      gated+=("$flow")
+    fi
+  done
+  if [[ ${#gated[@]} -eq 0 ]]; then
+    echo "==> No config-gated flow is queued"
+    return 0
+  fi
+
+  local token="" config="" environment=""
+  token=$(jq -n --arg login_id "${ADMIN_USERNAME:-}" --arg password "${ADMIN_PASSWORD:-}" \
+    '{login_id: $login_id, password: $password}' |
+    api -D - -o /dev/null -H 'Content-Type: application/json' --data-binary @- "${SITE_1_URL:-}/api/v4/users/login" |
+    tr -d '\r' | awk 'tolower($1) == "token:" { print $2 }') || token=""
+  if [[ -n "$token" ]]; then
+    config=$(api -H "Authorization: Bearer ${token}" "${SITE_1_URL}/api/v4/config") || config=""
+    environment=$(api -H "Authorization: Bearer ${token}" "${SITE_1_URL}/api/v4/config/environment") || environment=""
+    api -X POST -H "Authorization: Bearer ${token}" "${SITE_1_URL}/api/v4/users/logout" > /dev/null || true
+  fi
+  if ! jq -e 'type == "object"' <<< "${config:-null}" > /dev/null 2>&1 ||
+    ! jq -e 'type == "object"' <<< "${environment:-null}" > /dev/null 2>&1; then
+    echo "::warning::Could not read which settings this installation owns, so the ${#gated[@]} config-gated flow(s) stay queued; one whose setting is owned fails in pre-unit-command"
+    return 0
+  fi
+
+  for flow in "${gated[@]}"; do
+    config_for_flow "$flow" "$platform"
+    if patch_owned "$CFG_PATCH" "$config" "$environment"; then
+      echo "::notice title=Not run: setting owned by this installation::${flow} needs SupportSettings.${CFG_KEY}=${CFG_VALUE}, which this installation owns (RestrictSystemAdmin, or set by environment variable), so the lane leaves it out"
+      echo "$flow" >> "$out"
+    else
+      echo "==> ${flow}: SupportSettings.${CFG_KEY} is writable"
+    fi
+  done
+}
+
 case "${1:-}" in
   pre) run_pre ;;
   post) run_post ;;
   restore) run_restore ;;
+  owned-flows) run_owned_flows "${2:-}" "${3:-}" ;;
   *) usage ;;
 esac

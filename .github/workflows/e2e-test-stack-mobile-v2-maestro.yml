@@ -333,6 +333,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read
       id-token: write
     outputs:
       report-url: ${{ steps.begin.outputs.report-url }}
@@ -346,6 +347,24 @@ jobs:
           sparse-checkout: detox/maestro
           persist-credentials: false
 
+      - name: ci/e2e-test-stack-actions
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: .e2e-test-stack-actions
+          sparse-checkout: |
+            .github/actions
+            e2e-test-stack/scripts
+          persist-credentials: false
+
+      # Worker 1's server and the batch's admin, to read which settings the installation owns.
+      - name: ci/e2e-test-stack-sites
+        uses: ./.e2e-test-stack-actions/.github/actions/e2e-test-stack-mobile-sites
+        with:
+          batch: ${{ inputs.e2e_test_stack_batch }}
+          shard: "1"
+          credentials-key: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
+          layout: v2
+
       - name: ci/exclude-tags
         id: exclude
         env:
@@ -355,6 +374,39 @@ jobs:
           tags=$(jq -er --arg p "$PLATFORM" '.[$p] | join(",")' detox/maestro/config/tsio_exclude_tags.json)
           echo "Excluded tags on ${PLATFORM}: ${tags}"
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+
+      # A config-gated flow whose setting the installation owns (an environment variable, or RestrictSystemAdmin)
+      # cannot get its pre-condition, so begin leaves it out with a notice instead of a worker failing it. Every
+      # server of the batch runs the same image and environment. pre-unit-command still refuses such a flow, for
+      # an installation that could not be read here.
+      - name: ci/owned-flows
+        id: owned
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          FLOW_PATH: ${{ needs.prepare.outputs.flow-path }}
+          TAGS: ${{ steps.exclude.outputs.tags }}
+        run: |
+          set -euo pipefail
+          select=.e2e-test-stack-actions/e2e-test-stack/scripts/maestro-select-flows.mjs
+          read -r -a paths <<< "$FLOW_PATH"
+          queue=$(node "$select" --maestro-dir detox/maestro --exclude-tags "$TAGS" \
+            --exclude-paths "$MAESTRO_EXCLUDE_PATHS" "${paths[@]}")
+          owned="$RUNNER_TEMP/owned-flows"
+          bash .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-unit-hook.sh owned-flows "$PLATFORM" "$owned" \
+            <<< "$queue"
+          exclude="$MAESTRO_EXCLUDE_PATHS"
+          if [[ -s "$owned" ]]; then
+            exclude="${exclude} $(paste -sd ' ' "$owned")"
+            {
+              echo "### Not run: setting owned by this installation"
+              echo
+              while IFS= read -r flow; do printf -- '- %s\n' "$flow"; done < "$owned"
+            } >> "$GITHUB_STEP_SUMMARY"
+            # Fails here, with the reason, when nothing would be left to run.
+            node "$select" --maestro-dir detox/maestro --exclude-tags "$TAGS" --exclude-paths "$exclude" \
+              "${paths[@]}" > /dev/null
+          fi
+          echo "exclude-paths=${exclude}" >> "$GITHUB_OUTPUT"
 
       # test-public-project: production Test System IO, never mobile's staging switch.
       - name: ci/dispatch-begin
@@ -377,7 +429,7 @@ jobs:
           # test-public-project: specs' paths, or flows.
           maestro-flow-path: ${{ needs.prepare.outputs.flow-path }}
           maestro-exclude-tags: ${{ steps.exclude.outputs.tags }}
-          maestro-exclude-paths: ${{ env.MAESTRO_EXCLUDE_PATHS }}
+          maestro-exclude-paths: ${{ steps.owned.outputs.exclude-paths }}
 
   dispatch-run-ios:
     name: dispatch-run-${{ inputs.lane }}-${{ matrix.worker }}
