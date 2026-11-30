@@ -132,7 +132,8 @@ jobs:
             *) echo "::error::unknown lane '${LANE}'"; exit 1 ;;
           esac
           framework=${LANE%%-*}
-          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]*$ ]] || [ "$PARALLELISM" -gt 32 ]; then
+          # At most two digits before the numeric test: a longer number overflows [ -gt ], which then errors, not true.
+          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]?$ ]] || [ "$PARALLELISM" -gt 32 ]; then
             echo "::error::parallelism must be a whole number from 1 to 32, got '${PARALLELISM}'"
             exit 1
           fi

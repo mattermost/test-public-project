@@ -150,8 +150,9 @@ jobs:
             echo "::error::lane must be lowercase letters, digits, and hyphens"
             exit 1
           fi
-          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::parallelism must be a positive integer, got '${PARALLELISM}'"
+          # At most three digits before the numeric test below: a longer number overflows [ -gt ], which then errors, not true.
+          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::parallelism must be a positive integer of at most three digits, got '${PARALLELISM}'"
             exit 1
           fi
           # The worker matrix is one job per worker, and a matrix has at most 256 jobs.
