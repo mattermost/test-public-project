@@ -340,7 +340,7 @@ jobs:
       # test-public-project: production Test System IO, never mobile's staging switch.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"
@@ -630,7 +630,7 @@ jobs:
         timeout-minutes: 100
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"
@@ -1080,7 +1080,7 @@ jobs:
         timeout-minutes: 100
         env:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"
@@ -1207,7 +1207,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: maestro
           use-staging: "false"

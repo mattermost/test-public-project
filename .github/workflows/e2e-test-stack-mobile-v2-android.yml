@@ -294,7 +294,7 @@ jobs:
       # specs in place of the Detox configuration's list.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: detox
           use-staging: "false"
@@ -525,7 +525,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin.
       - name: ci/dispatch-run
         timeout-minutes: 150
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: detox
           use-staging: "false"
@@ -560,7 +560,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main during development
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
         with:
           framework: detox
           use-staging: "false"
