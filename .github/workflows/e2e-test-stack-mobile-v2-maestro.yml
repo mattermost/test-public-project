@@ -112,7 +112,7 @@ env:
   MOBILE_REPOSITORY: mattermost/mattermost-mobile
   # test-public-project: begin's maestro-exclude-paths, relative to detox/maestro. A worker has one device, and the
   # multi_device flows need two (run_two_device.sh); tsio_exclude_tags.json also excludes every one of them on both
-  # platforms. Each glob is a directory followed by /**, as ci/check-specs reads them.
+  # platforms.
   MAESTRO_EXCLUDE_PATHS: "flows/multi_device/**"
 
 jobs:
@@ -170,6 +170,14 @@ jobs:
           sparse-checkout: detox/maestro
           persist-credentials: false
 
+      # test-public-project: this run's commit, for maestro-select-flows.mjs.
+      - name: ci/e2e-test-stack-scripts
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: .e2e-test-stack-actions
+          sparse-checkout: e2e-test-stack/scripts
+          persist-credentials: false
+
       # Before any server is created: code under test without it would run its flows on a server nothing set up, or
       # could not run one leased flow at a time.
       - name: ci/check-server-setup
@@ -191,9 +199,9 @@ jobs:
           done
 
       # test-public-project: specs must be flow files or directories under detox/maestro/flows of the commit under
-      # test, checked before any server is created, with a path the lane would not run refused: a flow file with an
-      # excluded tag, or a path under MAESTRO_EXCLUDE_PATHS. Each path is written once, canonical, so ./ and // can't
-      # name a flow twice; begin queues a flow two paths both cover once.
+      # test. Each path is written once, canonical, so ./ and // can't name a flow twice. Before any server is created,
+      # maestro-select-flows.mjs works out the queue by dispatch-begin's rules and refuses a flow file the lane would
+      # not run (a helper or picker flow, an excluded tag or path) and a selection that queues nothing.
       - name: ci/check-specs
         id: flows
         env:
@@ -203,12 +211,6 @@ jobs:
           set -euo pipefail
           # read stops at the first newline, so line breaks separate specs like spaces instead of ending the list.
           read -r -a specs <<< "${SPECS//[$'\r\n']/ }"
-          if [ "${#specs[@]}" -eq 0 ]; then
-            echo "flow-path=flows" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          read -r -a exclude_paths <<< "$MAESTRO_EXCLUDE_PATHS"
-          excluded=$(jq -r --arg p "$PLATFORM" '.[$p][]' detox/maestro/config/tsio_exclude_tags.json)
           paths=()
           for spec in "${specs[@]}"; do
             if ! [[ "$spec" =~ ^maestro/flows/[A-Za-z0-9._/-]+$ ]] || [[ "$spec" == *..* ]]; then
@@ -220,29 +222,18 @@ jobs:
               echo "::error::specs must be paths under maestro/flows/, relative to detox/; got '${spec}'"
               exit 1
             fi
-            flow="detox/${canonical}"
-            path=${canonical#maestro/}
-            for glob in "${exclude_paths[@]}"; do
-              dir=${glob%/\*\*}
-              if [ "$path" = "$dir" ] || [[ "$path" == "$dir"/* ]]; then
-                echo "::error::${flow} is under ${glob}, which MAESTRO_EXCLUDE_PATHS excludes, so the lane does not run it"
-                exit 1
-              fi
-            done
-            if [ -f "$flow" ] && [[ "$flow" == *.yml ]]; then
-              tags=$(awk '/^tags:/{found=1; next} found{if (!/^  - /) exit; print $2}' "$flow")
-              if [ -n "$tags" ] && grep -qxF -f <(echo "$excluded") <<< "$tags"; then
-                echo "::error::${flow} has a tag detox/maestro/config/tsio_exclude_tags.json excludes on ${PLATFORM}, so the lane does not run it"
-                exit 1
-              fi
-            elif [ ! -d "$flow" ]; then
-              echo "::error::${flow} is neither a flow directory nor a .yml flow at the commit under test"
-              exit 1
-            fi
-            echo "Flows: under ${flow}"
-            paths+=("$path")
+            paths+=("${canonical#maestro/}")
           done
-          echo "flow-path=$(printf '%s\n' "${paths[@]}" | sort -u | paste -sd ' ')" >> "$GITHUB_OUTPUT"
+          if [ "${#paths[@]}" -eq 0 ]; then
+            paths=(flows)
+          fi
+          mapfile -t paths < <(printf '%s\n' "${paths[@]}" | sort -u)
+          tags=$(jq -er --arg p "$PLATFORM" '.[$p] | join(",")' detox/maestro/config/tsio_exclude_tags.json)
+          queue=$(node .e2e-test-stack-actions/e2e-test-stack/scripts/maestro-select-flows.mjs --maestro-dir detox/maestro \
+            --exclude-tags "$tags" --exclude-paths "$MAESTRO_EXCLUDE_PATHS" "${paths[@]}")
+          echo "$(wc -l <<< "$queue") flow(s) under ${paths[*]}:"
+          printf '  %s\n' "${queue//$'\n'/$'\n'  }"
+          echo "flow-path=${paths[*]}" >> "$GITHUB_OUTPUT"
 
       # One server per worker: a worker uses only its own SITE_1.
       # test-public-project: the identity is this repository's, named tsio_name, with the mobile commit and branch.
