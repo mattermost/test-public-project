@@ -1,0 +1,201 @@
+---
+name: E2E Test Stack - Cache
+
+# One step of the shared build cache, with the toolkit's cache action: look a
+# build up by its fingerprint, save one, or download a hit. It runs as the
+# account's cache role, e2e-test-stack-cache-test-public-project, which trusts
+# only jobs in this file, on this repository's trusted branches. A called
+# workflow's jobs carry its file as job_workflow_ref and the caller's branch as
+# subject, so the role trusts them. The account comes from the CI role variable
+# the server workflows use, E2E_TEST_STACK_ROLE_ARN_PROD or _DEV, so nothing
+# else is set.
+#
+# Unpacking a download is not here: the archive is a build's output, so the
+# caller unpacks it in a job with no credentials, with the action's unpack mode.
+# The caller hands a save its files as an artifact and takes a download as one.
+# No secret is passed in or used: a role's token is all this job holds.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "lookup, save or download"
+        type: string
+        required: true
+      account:
+        description: "AWS account whose cache bucket is used: prod or dev"
+        type: string
+        default: "dev"
+      build:
+        description: "ios-simulator-build, android-debug-build or android-release-build"
+        type: string
+        required: true
+      fingerprint:
+        description: "The build's fingerprint, 64 lowercase hex characters"
+        type: string
+        required: true
+      built_repo:
+        description: "lookup and save: owner/name of the repository whose source was built; empty is this repository"
+        type: string
+        default: ""
+      sha:
+        description: "lookup and save: the built commit, 40 lowercase hex characters"
+        type: string
+        default: ""
+      pr:
+        description: "lookup and save: the pull request the build is for, if any"
+        type: string
+        default: ""
+      read_main_from:
+        description: "lookup and download: comma-separated caller keys whose shared main scope is read; empty is this repository's own"
+        type: string
+        default: ""
+      artifact:
+        description: "save: the artifact holding the built files, laid out as the manifest's members. download: the artifact to upload the archive as"
+        type: string
+        default: ""
+      key:
+        description: "download: the key lookup returned"
+        type: string
+        default: ""
+      etag:
+        description: "download: the ETag lookup returned"
+        type: string
+        default: ""
+      size:
+        description: "download: the size lookup returned"
+        type: string
+        default: ""
+    outputs:
+      hit:
+        description: "lookup: true or false"
+        value: ${{ jobs.cache.outputs.hit }}
+      key:
+        description: "The key found, saved or already there"
+        value: ${{ jobs.cache.outputs.key }}
+      caller:
+        description: "lookup: the caller whose scope held the hit"
+        value: ${{ jobs.cache.outputs.caller }}
+      scope:
+        description: "The scope of the hit or of the save"
+        value: ${{ jobs.cache.outputs.scope }}
+      size:
+        description: "The object's size in bytes"
+        value: ${{ jobs.cache.outputs.size }}
+      etag:
+        description: "lookup: the object's ETag, for the download"
+        value: ${{ jobs.cache.outputs.etag }}
+      saved:
+        description: "save: true when this run wrote the object"
+        value: ${{ jobs.cache.outputs.saved }}
+      reason:
+        description: "save: why nothing was written, empty when saved"
+        value: ${{ jobs.cache.outputs.reason }}
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  cache:
+    runs-on: ubuntu-24.04
+    outputs:
+      hit: ${{ steps.cache.outputs.hit }}
+      key: ${{ steps.cache.outputs.key }}
+      caller: ${{ steps.cache.outputs.caller }}
+      scope: ${{ steps.cache.outputs.scope }}
+      size: ${{ steps.cache.outputs.size }}
+      etag: ${{ steps.cache.outputs.etag }}
+      saved: ${{ steps.cache.outputs.saved }}
+      reason: ${{ steps.cache.outputs.reason }}
+    steps:
+      - name: ci/setup-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      # This workflow's own commit, and only the manifest from it.
+      - name: ci/checkout-manifest
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/e2e-test-stack-cache-manifest.json
+          sparse-checkout-cone-mode: false
+
+      # The account is the one in this repository's CI role variable, which is
+      # refused unless it has exactly that shape. The cache role and the bucket
+      # are named for the project and that account.
+      - name: ci/resolve
+        id: resolve
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          CI_ROLE_ARN: ${{ inputs.account == 'dev' && vars.E2E_TEST_STACK_ROLE_ARN_DEV || inputs.account == 'prod' && vars.E2E_TEST_STACK_ROLE_ARN_PROD || '' }}
+        run: |
+          if [[ ! "$CI_ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/e2e-test-stack-ci-test-public-project$ ]]; then
+            echo "::error::E2E_TEST_STACK_ROLE_ARN_${ACCOUNT^^} is not set to this repository's CI role, arn:aws:iam::<account id>:role/e2e-test-stack-ci-test-public-project"
+            exit 1
+          fi
+          account_id=${BASH_REMATCH[1]}
+          {
+            echo "role-arn=arn:aws:iam::${account_id}:role/e2e-test-stack-cache-test-public-project"
+            echo "bucket=e2e-test-stack-build-cache-${account_id}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: ci/download-files
+        if: inputs.mode == 'save'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/cache-files
+
+      - name: ci/cache
+        id: cache
+        # The toolkit PR's commit, until it is merged: then pin the merge commit on main.
+        uses: mattermost/mattermost-test-automation-toolkit/actions/e2e-test-stack/cache@657a976efdbc2b238660c59dac27df49e8f85d8f  # e2e-test-stack-cache-action
+        with:
+          mode: ${{ inputs.mode }}
+          caller-key: test-public-project
+          build: ${{ inputs.build }}
+          fingerprint: ${{ inputs.fingerprint }}
+          bucket: ${{ steps.resolve.outputs.bucket }}
+          role-arn: ${{ steps.resolve.outputs.role-arn }}
+          manifest: ${{ github.workspace }}/.github/e2e-test-stack-cache-manifest.json
+          files-dir: ${{ runner.temp }}/cache-files
+          read-main-from: ${{ inputs.read_main_from }}
+          built-repo: ${{ inputs.built_repo }}
+          sha: ${{ inputs.sha }}
+          pr: ${{ inputs.pr }}
+          key: ${{ inputs.key }}
+          etag: ${{ inputs.etag }}
+          size: ${{ inputs.size }}
+          archive-path: ${{ runner.temp }}/cache-archive/archive.tar.gz
+
+      - name: ci/upload-archive
+        if: inputs.mode == 'download'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/cache-archive/archive.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: ci/summary
+        if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+          ACCOUNT: ${{ inputs.account }}
+          BUILD: ${{ inputs.build }}
+          HIT: ${{ steps.cache.outputs.hit }}
+          KEY: ${{ steps.cache.outputs.key }}
+          SCOPE: ${{ steps.cache.outputs.scope }}
+          SAVED: ${{ steps.cache.outputs.saved }}
+          REASON: ${{ steps.cache.outputs.reason }}
+        run: |
+          {
+            echo "### Cache $MODE"
+            echo "| Account | Build | Hit | Saved | Reason | Scope | Key |"
+            echo "| --- | --- | --- | --- | --- | --- | --- |"
+            echo "| $ACCOUNT | $BUILD | ${HIT:--} | ${SAVED:--} | ${REASON:--} | ${SCOPE:--} | \`${KEY:--}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
