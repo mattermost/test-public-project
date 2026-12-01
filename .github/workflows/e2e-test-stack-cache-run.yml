@@ -1,0 +1,237 @@
+---
+name: E2E Test Stack - Cache Run
+
+# By hand only: proves the shared build cache end to end in the account input's
+# cache bucket, with a synthetic build, the way e2e-test-stack-run.yml proves a
+# server. It does what a real build's run does, through e2e-test-stack-cache.yml
+# (the one file the cache role trusts) and the toolkit's cache action:
+#
+#   1. looks the build up: a miss
+#   2. saves it
+#   3. saves it again: S3 refuses a second write of a key, which counts as already there
+#   4. looks it up: a hit, with the key, ETag and size
+#   5. downloads it, with the role
+#   6. unpacks it, in a job with no credentials, and compares the file with what was saved
+#
+# The build is one random file as the iOS manifest's Mattermost-simulator-*.app.zip,
+# under a fingerprint made from this run, so nothing else ever asks for it. It is
+# saved in the main scope, which every caller reads, and expires with the bucket's
+# 90-day rule; it holds no real app.
+#
+# The role trusts this repository's branches registered with the control plane,
+# so run it from one of them. E2E_TEST_STACK_CACHE_ROLE_ARN_DEV (or _PROD) is the
+# repository's cache role in that account.
+
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        description: "AWS account whose cache bucket is used"
+        required: false
+        type: choice
+        options: ["dev", "prod"]
+        default: "dev"
+
+permissions: {}
+
+env:
+  BUILD: ios-simulator-build
+  # The one file of the synthetic build, as the manifest names its member.
+  MEMBER: Mattermost-simulator-smoke.app.zip
+
+jobs:
+  build:
+    name: Make a synthetic build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      fingerprint: ${{ steps.make.outputs.fingerprint }}
+      sha256: ${{ steps.make.outputs.sha256 }}
+    steps:
+      - name: ci/make
+        id: make
+        run: |
+          mkdir -p "$RUNNER_TEMP/files"
+          head -c 1048576 /dev/urandom > "$RUNNER_TEMP/files/$MEMBER"
+          {
+            echo "fingerprint=$(printf 'cache-smoke-%s-%s' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | sha256sum | cut -d' ' -f1)"
+            echo "sha256=$(sha256sum "$RUNNER_TEMP/files/$MEMBER" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: ci/upload-build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cache-smoke-build
+          path: ${{ runner.temp }}/files/${{ env.MEMBER }}
+          if-no-files-found: error
+          retention-days: 1
+
+  lookup-miss:
+    name: Look it up, expecting a miss
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: lookup
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.build.outputs.fingerprint }}
+      sha: ${{ github.sha }}
+
+  save:
+    name: Save it
+    needs: [build, lookup-miss]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: save
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.build.outputs.fingerprint }}
+      sha: ${{ github.sha }}
+      artifact: cache-smoke-build
+
+  save-again:
+    name: Save it again, expecting it to exist
+    needs: [build, save]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: save
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.build.outputs.fingerprint }}
+      sha: ${{ github.sha }}
+      artifact: cache-smoke-build
+
+  lookup-hit:
+    name: Look it up, expecting a hit
+    needs: [build, save-again]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: lookup
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.build.outputs.fingerprint }}
+      sha: ${{ github.sha }}
+
+  download:
+    name: Download the hit
+    needs: [build, lookup-hit]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: download
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.build.outputs.fingerprint }}
+      artifact: cache-smoke-archive
+      key: ${{ needs.lookup-hit.outputs.key }}
+      etag: ${{ needs.lookup-hit.outputs.etag }}
+      size: ${{ needs.lookup-hit.outputs.size }}
+
+  # No credentials: the archive is a build's output. The job has no id-token
+  # permission, so the action's unpack mode cannot call AWS even by mistake.
+  unpack:
+    name: Unpack it, with no credentials
+    needs: [build, download]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: ci/setup-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: ci/checkout-manifest
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/e2e-test-stack-cache-manifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: ci/download-archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: cache-smoke-archive
+          path: ${{ runner.temp }}/archive
+
+      - name: ci/unpack
+        id: unpack
+        # The toolkit PR's commit, until it is merged: then pin the merge commit on main.
+        uses: mattermost/mattermost-test-automation-toolkit/actions/e2e-test-stack/cache@657a976efdbc2b238660c59dac27df49e8f85d8f  # e2e-test-stack-cache-action
+        with:
+          mode: unpack
+          caller-key: test-public-project
+          build: ios-simulator-build
+          manifest: ${{ github.workspace }}/.github/e2e-test-stack-cache-manifest.json
+          archive-path: ${{ runner.temp }}/archive/archive.tar.gz
+          dest: ${{ runner.temp }}/unpacked
+
+      - name: ci/compare
+        env:
+          WANT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          got=$(sha256sum "$RUNNER_TEMP/unpacked/$MEMBER" | cut -d' ' -f1)
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the unpacked file's SHA-256 is $got, not the saved build's $WANT"
+            exit 1
+          fi
+          echo "the unpacked file is the saved build ($got)"
+
+  verify:
+    name: Check what each step answered
+    if: always()
+    needs: [build, lookup-miss, save, save-again, lookup-hit, download, unpack]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      ACCOUNT: ${{ inputs.account }}
+      MISS_HIT: ${{ needs.lookup-miss.outputs.hit }}
+      SAVED: ${{ needs.save.outputs.saved }}
+      SAVED_KEY: ${{ needs.save.outputs.key }}
+      AGAIN_SAVED: ${{ needs.save-again.outputs.saved }}
+      AGAIN_REASON: ${{ needs.save-again.outputs.reason }}
+      HIT: ${{ needs.lookup-hit.outputs.hit }}
+      HIT_KEY: ${{ needs.lookup-hit.outputs.key }}
+      HIT_SCOPE: ${{ needs.lookup-hit.outputs.scope }}
+      RESULTS: ${{ toJSON(needs.*.result) }}
+    steps:
+      - name: ci/verify
+        run: |
+          fail=0
+          expect() {
+            if [ "$2" != "$3" ]; then echo "::error::$1: expected '$3', got '$2'"; fail=1; fi
+          }
+          expect "the first lookup is a miss" "$MISS_HIT" "false"
+          expect "the first save writes the build" "$SAVED" "true"
+          expect "the second save finds the key" "$AGAIN_SAVED/$AGAIN_REASON" "false/exists"
+          expect "the second lookup is a hit" "$HIT" "true"
+          expect "the hit is the key that was saved" "$HIT_KEY" "$SAVED_KEY"
+          expect "every job passed" "$(jq -r 'unique | join(",")' <<< "$RESULTS")" "success"
+          {
+            echo "### Build cache smoke test, $ACCOUNT account"
+            echo "| Step | Answer |"
+            echo "| --- | --- |"
+            echo "| First lookup | hit=$MISS_HIT |"
+            echo "| First save | saved=$SAVED |"
+            echo "| Second save | saved=$AGAIN_SAVED, reason=$AGAIN_REASON |"
+            echo "| Second lookup | hit=$HIT, scope=$HIT_SCOPE |"
+            echo "| Key | \`$HIT_KEY\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"
