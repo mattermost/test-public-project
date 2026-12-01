@@ -3,10 +3,12 @@ name: E2E Test Stack - Cache
 
 # One step of the shared build cache, with the toolkit's cache action: look a
 # build up by its fingerprint, save one, or download a hit. It runs as the
-# account input's cache role, E2E_TEST_STACK_CACHE_ROLE_ARN_PROD or _DEV, which
-# trusts only jobs in this file, on this repository's trusted branches. A called
+# account's cache role, e2e-test-stack-cache-test-public-project, which trusts
+# only jobs in this file, on this repository's trusted branches. A called
 # workflow's jobs carry its file as job_workflow_ref and the caller's branch as
-# subject, so the role trusts them.
+# subject, so the role trusts them. The account comes from the CI role variable
+# the server workflows use, E2E_TEST_STACK_ROLE_ARN_PROD or _DEV, so nothing
+# else is set.
 #
 # Unpacking a download is not here: the archive is a build's output, so the
 # caller unpacks it in a job with no credentials, with the action's unpack mode.
@@ -122,21 +124,23 @@ jobs:
           sparse-checkout: .github/e2e-test-stack-cache-manifest.json
           sparse-checkout-cone-mode: false
 
-      # The role is the account's variable; the bucket is named for the project
-      # and the role's account. Both are refused unless they have exactly that shape.
+      # The account is the one in this repository's CI role variable, which is
+      # refused unless it has exactly that shape. The cache role and the bucket
+      # are named for the project and that account.
       - name: ci/resolve
         id: resolve
         env:
           ACCOUNT: ${{ inputs.account }}
-          ROLE_ARN: ${{ inputs.account == 'dev' && vars.E2E_TEST_STACK_CACHE_ROLE_ARN_DEV || inputs.account == 'prod' && vars.E2E_TEST_STACK_CACHE_ROLE_ARN_PROD || '' }}
+          CI_ROLE_ARN: ${{ inputs.account == 'dev' && vars.E2E_TEST_STACK_ROLE_ARN_DEV || inputs.account == 'prod' && vars.E2E_TEST_STACK_ROLE_ARN_PROD || '' }}
         run: |
-          if [[ ! "$ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/e2e-test-stack-cache-test-public-project$ ]]; then
-            echo "::error::E2E_TEST_STACK_CACHE_ROLE_ARN_${ACCOUNT^^} is not set to this repository's cache role, arn:aws:iam::<account id>:role/e2e-test-stack-cache-test-public-project"
+          if [[ ! "$CI_ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/e2e-test-stack-ci-test-public-project$ ]]; then
+            echo "::error::E2E_TEST_STACK_ROLE_ARN_${ACCOUNT^^} is not set to this repository's CI role, arn:aws:iam::<account id>:role/e2e-test-stack-ci-test-public-project"
             exit 1
           fi
+          account_id=${BASH_REMATCH[1]}
           {
-            echo "role-arn=$ROLE_ARN"
-            echo "bucket=e2e-test-stack-build-cache-${BASH_REMATCH[1]}"
+            echo "role-arn=arn:aws:iam::${account_id}:role/e2e-test-stack-cache-test-public-project"
+            echo "bucket=e2e-test-stack-build-cache-${account_id}"
           } >> "$GITHUB_OUTPUT"
 
       - name: ci/download-files

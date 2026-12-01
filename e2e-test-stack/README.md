@@ -29,10 +29,9 @@ its test matrix.
 Each workflow that creates servers takes an `account` input: `prod`, the default and what a push runs, or `dev`. Create,
 logs and destroy assume that account's CI role, from the repository variable `E2E_TEST_STACK_ROLE_ARN_PROD` or
 `E2E_TEST_STACK_ROLE_ARN_DEV`; by hand, destroy's `account` input names the account the batch was created in.
-The cache workflow assumes the account's cache role instead, from the repository variable
-`E2E_TEST_STACK_CACHE_ROLE_ARN_PROD` or `E2E_TEST_STACK_CACHE_ROLE_ARN_DEV`, set to
-`arn:aws:iam::<account id>:role/e2e-test-stack-cache-test-public-project`. The cache bucket is named for the account,
-`e2e-test-stack-build-cache-<account id>`. Both accounts register
+The cache workflow assumes the account's cache role instead,
+`arn:aws:iam::<account id>:role/e2e-test-stack-cache-test-public-project`, in the account of the same CI role variable,
+so it needs no variable of its own. The cache bucket is named for the account, `e2e-test-stack-build-cache-<account id>`. Both accounts register
 the same public key for this repository, so `E2E_TEST_STACK_CREDENTIALS_KEY` opens either's secrets.
 
 | File                     | What it checks                                                                                                                                                                                                                                                                                              |

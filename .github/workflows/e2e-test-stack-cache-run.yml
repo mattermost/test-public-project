@@ -19,8 +19,9 @@ name: E2E Test Stack - Cache Run
 # 90-day rule; it holds no real app.
 #
 # The role trusts this repository's branches registered with the control plane,
-# so run it from one of them. E2E_TEST_STACK_CACHE_ROLE_ARN_DEV (or _PROD) is the
-# repository's cache role in that account.
+# so run it from one of them. The cache role is e2e-test-stack-cache-test-public-project
+# in the account of E2E_TEST_STACK_ROLE_ARN_DEV (or _PROD), the CI role variable
+# the server workflows use.
 
 on:
   workflow_dispatch:
