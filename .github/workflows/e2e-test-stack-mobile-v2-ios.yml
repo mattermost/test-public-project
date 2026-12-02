@@ -15,8 +15,8 @@ name: E2E Test Stack - Mobile v2 iOS
 # it waits for the first lease.
 # Each worker boots one simulator, then dispatch-run leases specs onto it.
 #
-# test-public-project: mattermost-mobile's .github/workflows/e2e-ios-template-v2.yml (33c707a19), copied as is but
-# for the lines marked "test-public-project:". Called by e2e-test-stack-mobile-v2.yml, which re-uploads the app
+# test-public-project: mattermost-mobile's .github/workflows/e2e-ios-template-v2.yml (cd8d93a0c, PR 10402), copied as
+# is but for the lines marked "test-public-project:". Called by e2e-test-stack-mobile-v2.yml, which re-uploads the app
 # into this run, checks the commit under test (commit_sha, a mattermost-mobile commit) and destroys the batch. Its
 # jobs check out mattermost-mobile at commit_sha, use this repository's create and sites copy, and report to
 # production Test System IO under this repository. With no fork input, mobile's fork-only steps (its trusted local
@@ -27,6 +27,10 @@ on:
     inputs:
       lane:
         description: "Pool run name: detox-ios or detox-ipad"
+        type: string
+        required: true
+      status_context:
+        description: "The lane's commit status, which E2E Tests posts and the Test System IO report names"
         type: string
         required: true
       commit_sha:
@@ -294,7 +298,7 @@ jobs:
       # specs in place of the Detox configuration's list.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main, as mobile
         with:
           framework: detox
           use-staging: "false"
@@ -471,7 +475,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin.
       - name: ci/dispatch-run
         timeout-minutes: 150
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
         with:
           framework: detox
           use-staging: "false"
@@ -506,12 +510,12 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main, as mobile
         with:
           framework: detox
           use-staging: "false"
           composite-identity: ${{ needs.prepare.outputs.identity }}
-          commit-status-context: e2e-test-stack/${{ inputs.lane }}
+          commit-status-context: ${{ inputs.status_context }}
           update-commit-status: "false"
           fail-on-test-failures: "true"
           ref-branch: ${{ needs.prepare.outputs.branch }}

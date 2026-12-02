@@ -43,15 +43,15 @@ on:
         required: true
         type: string
       mobile_test_branch:
-        description: "mattermost-mobile branch whose tests run; its app files must match the build's commit. The Maestro lanes need one with detox/maestro/setup, e.g. e2e-tests-maestro-v2"
+        description: "mattermost-mobile branch whose tests run; its app files must match the build's commit"
         required: false
         type: string
-        default: "e2e-tests-provision"
+        default: "main"
       mobile_test_sha:
-        description: "A commit SHA (7 to 40 hex characters) on mobile_test_branch to test; empty for the branch's head. The default predates detox/maestro/setup: empty it for the Maestro lanes"
+        description: "A commit SHA (7 to 40 hex characters) on mobile_test_branch to test; empty for the branch's head"
         required: false
         type: string
-        default: "4c0ee46bf529af4dbe5cc1c7b02ae3503f82c012"
+        default: ""
       specs:
         description: "Space-separated paths relative to detox/: for Detox, specs to queue, e.g. e2e/test/products/channels/smoke_test/account.e2e.ts, empty for every spec of the lane's Detox configuration; for Maestro, flow files or directories, e.g. maestro/flows/channels maestro/flows/timezone, under which Test System IO finds the flows the lane runs, empty for every flow the lane runs"
         required: false
@@ -321,7 +321,7 @@ jobs:
           set -euo pipefail
           if ! type=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/contents/detox/maestro/setup/index.ts?ref=${TESTED}" \
             --jq .type 2>&1) || [ "$type" != file ]; then
-            echo "::error::${LANE} needs a test commit with detox/maestro/setup, the Maestro suite's own server setup; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, such as e2e-tests-maestro-v2, with mobile_test_sha empty for its head or one of its commits that has it"
+            echo "::error::${LANE} needs a test commit with detox/maestro/setup, the Maestro suite's own server setup; ${TESTED:0:12} on ${BRANCH} has none (${type}). Use a branch that has it, such as main, with mobile_test_sha empty for its head or one of its commits that has it"
             exit 1
           fi
           if ! type=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/contents/detox/maestro/scripts/tsio_maestro.sh?ref=${TESTED}" \
@@ -559,6 +559,8 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-ios.yml
     with:
       lane: ${{ inputs.lane }}
+      # As mobile's e2e-test-ci.yml derives it from the lane's device; it only names the Test System IO report.
+      status_context: ${{ inputs.lane == 'detox-ipad' && 'e2e-test/detox-ios-ipad-pro-13-inch-m5' || 'e2e-test/detox-ios-iphone-17-pro' }}
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
@@ -587,6 +589,7 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-android.yml
     with:
       lane: ${{ inputs.lane }}
+      status_context: e2e-test/detox-android-pixel-8-api-35
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
@@ -614,6 +617,7 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-maestro.yml
     with:
       lane: ${{ inputs.lane }}
+      status_context: ${{ inputs.lane == 'maestro-ios' && 'e2e-test/maestro-ios-iphone-17-pro' || 'e2e-test/maestro-android-pixel-8-api-35' }}
       platform: ${{ needs.resolve.outputs.platform }}
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ needs.resolve.outputs.test_branch }}
@@ -621,6 +625,10 @@ jobs:
       specs: ${{ inputs.specs }}
       runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
+      ios_device_name: "iPhone 17 Pro"
+      ios_device_os_name: "iOS 26.2"
+      android_avd_name: detox_pixel_8
+      android_api_level: "35"
       parallelism: ${{ inputs.parallelism }}
       e2e_test_stack_account: ${{ inputs.account }}
       e2e_test_stack_channel: ${{ inputs.channel }}
