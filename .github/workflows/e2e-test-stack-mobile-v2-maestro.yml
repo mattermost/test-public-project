@@ -695,7 +695,7 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|')
+          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|' -)
           delimiter="MAESTRO_ENV_$(openssl rand -hex 16)"
           {
             echo "env<<${delimiter}"
@@ -1163,7 +1163,7 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
-          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|')
+          seeded=$(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' detox/maestro/.maestro-test-env.sh | paste -sd '|' -)
           delimiter="MAESTRO_ENV_$(openssl rand -hex 16)"
           {
             echo "env<<${delimiter}"
