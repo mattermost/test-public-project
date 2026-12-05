@@ -443,13 +443,13 @@ jobs:
             echo "WEBHOOK_SIDECAR=e2e-test-stack"
           } >> "$GITHUB_ENV"
 
-      # The macos-26 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device
-      # and boots it once with the autofill restrictions set, installs the app, and pre-warms it. Maestro's lanes
+      # The macos-26 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device,
+      # restricts Password AutoFill while it is shut down, boots it, installs the app and pre-warms it. Maestro's lanes
       # run the same script.
-      - name: Boot iOS Simulator
-        run: bash detox/scripts/preboot_ios_simulator.sh
+      - name: Prepare iOS Simulator
+        run: bash detox/scripts/ios_sim_prep.sh
 
-      # preboot's `simctl privacy grant notifications` fails with "Operation not permitted" (also locally), so the
+      # `simctl privacy grant notifications` fails with "Operation not permitted" (also locally), so the
       # app opens on the system "Would Like to Send You Notifications" alert, whose full-screen overlay makes every
       # Detox tap fail with "View is not hittable". applesimutils sets it, and it survives Detox clearing app data.
       - name: Grant notification permission
