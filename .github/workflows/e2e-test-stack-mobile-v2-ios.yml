@@ -449,6 +449,12 @@ jobs:
       - name: Boot iOS Simulator
         run: bash detox/scripts/preboot_ios_simulator.sh
 
+      # preboot's `simctl privacy grant notifications` fails with "Operation not permitted" (also locally), so the
+      # app opens on the system "Would Like to Send You Notifications" alert, whose full-screen overlay makes every
+      # Detox tap fail with "View is not hittable". applesimutils sets it, and it survives Detox clearing app data.
+      - name: Grant notification permission
+        run: applesimutils --byId "$SIMULATOR_ID" --bundle com.mattermost.rnbeta --setPermissions notifications=YES
+
       # Pins Detox to the booted simulator (SIMULATOR_ID), which has the app installed.
       - name: ci/detox-config
         run: cd detox && npm run detox:config-gen
