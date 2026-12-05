@@ -90,11 +90,6 @@ on:
         required: false
         type: string
         default: ""
-      start_metro:
-        description: "detox-ios and detox-ipad: start Metro on each worker; the simulator build embeds its bundle, so false skips it"
-        required: false
-        type: boolean
-        default: true
       android_runner:
         description: "Runner for the Android workers, Detox and Maestro; only ubuntu-24.04 until this repository is granted a larger runner"
         required: false
@@ -589,7 +584,6 @@ jobs:
       detox_config: ${{ inputs.lane == 'detox-ipad' && 'ios.ipad.debug' || 'ios.sim.debug' }}
       runner: ${{ inputs.ios_runner }}
       batch_size: ${{ inputs.batch_size != '' && inputs.batch_size || (inputs.lane == 'detox-ipad' && '1' || '3') }}
-      start_metro: ${{ inputs.start_metro }}
       e2e_test_stack_account: ${{ inputs.account }}
       e2e_test_stack_channel: ${{ inputs.channel }}
       e2e_test_stack_server_image: ${{ needs.resolve.outputs.server_image }}
