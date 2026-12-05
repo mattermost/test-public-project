@@ -79,12 +79,6 @@ on:
         required: false
         type: string
         default: ""
-      ios_runner:
-        description: "Runner for the iOS workers, detox-ios and detox-ipad: macos-15, macos-26 or xcode-27"
-        required: false
-        type: choice
-        options: ["macos-15", "macos-26", "xcode-27"]
-        default: "macos-15"
       batch_size:
         description: "detox-ios and detox-ipad: specs per Test System IO lease; empty is 3 for detox-ios and 1 for detox-ipad, which has four specs"
         required: false
@@ -582,7 +576,6 @@ jobs:
       ios_device_os_name: "iOS 26.2"
       parallelism: ${{ inputs.parallelism }}
       detox_config: ${{ inputs.lane == 'detox-ipad' && 'ios.ipad.debug' || 'ios.sim.debug' }}
-      runner: ${{ inputs.ios_runner }}
       batch_size: ${{ inputs.batch_size != '' && inputs.batch_size || (inputs.lane == 'detox-ipad' && '1' || '3') }}
       e2e_test_stack_account: ${{ inputs.account }}
       e2e_test_stack_channel: ${{ inputs.channel }}

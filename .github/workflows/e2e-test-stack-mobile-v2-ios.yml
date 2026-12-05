@@ -86,10 +86,6 @@ on:
         description: "Simulator OS version"
         type: string
         default: "iOS 26.2"
-      runner:
-        description: "Runner label of the simulator workers: macos-15, macos-26 or xcode-27"
-        type: string
-        default: "macos-15"
       batch_size:
         description: "Specs per Test System IO lease. One lease is one Detox invocation on the worker's simulator (one worker, so its specs run in order), so a larger batch pays Detox, Jest and global setup once per lease."
         type: string
@@ -332,7 +328,9 @@ jobs:
       !cancelled() &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    runs-on: ${{ inputs.runner }}
+    # macos-26 ships the iOS 26.2 runtime and a ready simulator, and it is what the v2 Maestro lane runs on. The app is a
+    # Release build with its bundle embedded, so the old macos-15 pin for Metro timing does not apply.
+    runs-on: macos-26
     # Setup and simulator boot (up to ~16 min), dispatch-run (150), and margin; the 4h batch TTL
     # still leaves time for the macOS runner queue.
     timeout-minutes: 210
