@@ -1,0 +1,472 @@
+name: E2E Test Stack - Mobile v2 iOS Build
+run-name: "Mobile v2 iOS build · ${{ inputs.mobile_branch }}${{ inputs.mobile_sha != '' && format(' @ {0}', inputs.mobile_sha) || '' }} · ${{ inputs.use_cache && 'build cache' || 'no build cache' }}"
+
+# By hand only: builds the iOS simulator app of mattermost-mobile the way a faster v2 pipeline could, to prove it
+# before mobile's pull requests change.
+#
+# mobile builds the whole app, native code and JavaScript bundle together, under a fingerprint that includes app/
+# (e2e-test-build.yml, the ios-simulator-build of its cache). Any JavaScript change is a new fingerprint and a build
+# of about an hour. The iOS simulator app is a Release build with main.jsbundle embedded: AppDelegate loads the
+# bundle from disk outside DEBUG, so Metro never runs against it. So the app is two things that change at different
+# rates:
+#
+#   native   the compiled app without a bundle (xcodebuild with SKIP_BUNDLING=1), fingerprinted on native inputs only
+#            and kept in the shared build cache under that fingerprint (the cache's ios-simulator-build, which is
+#            this manifest's Mattermost-simulator-*.app.zip)
+#   bundle   main.jsbundle (Hermes bytecode) and the assets it names, built on every run from the commit on a Linux
+#            runner, with the Hermes compiler of the commit's own node_modules
+#
+# assemble puts the bundle into the native app and uploads ios-build-simulator-<run id>, the artifact the Mobile v2
+# lanes take. smoke installs it on the iOS 26.5 simulator of macos-26, the device the Detox lanes use, and checks that
+# the app stays up: the native app is built by Xcode 27 (xcode-27 has only iOS 27 runtimes) and runs there on iOS 26.
+#
+# Jobs marked "test-public-project:" exist only to run this here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mobile_branch:
+        description: "mattermost-mobile branch to build"
+        required: false
+        type: string
+        default: "main"
+      mobile_sha:
+        description: "A commit SHA (7 to 40 hex characters) on mobile_branch to build; empty for the branch's head"
+        required: false
+        type: string
+        default: ""
+      use_cache:
+        description: "Look the native build up in the shared build cache, and save it after a build. The cache role trusts only this repository's registered branches, so run from master to use it"
+        required: false
+        type: boolean
+        default: true
+      force_native_build:
+        description: "Build the native app even when the cache has it"
+        required: false
+        type: boolean
+        default: false
+      account:
+        description: "AWS account whose cache bucket is used"
+        required: false
+        type: choice
+        options: ["dev", "prod"]
+        default: "dev"
+      smoke:
+        description: "Install and launch the assembled app on macos-26's iOS 26.5 simulator"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_REPOSITORY: mattermost/mattermost-mobile
+  # Bump when the native build recipe changes in a way no path below shows: the runner image or Xcode, or the flags
+  # of the build.
+  NATIVE_CACHE_VERSION: "ios-native-1"
+
+jobs:
+  # test-public-project: finds the commit and fingerprints the native inputs from the commit's tree, with no mobile
+  # code run: ls-tree prints each path's blob hash, which changes exactly when its content does.
+  resolve:
+    name: Fingerprint the native inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      native_fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
+    steps:
+      - name: ci/commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.mobile_branch }}
+          SHA: ${{ inputs.mobile_sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SHA" ] && ! [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "::error::mobile_sha must be 7 to 40 lowercase hex characters, got '${SHA}'"
+            exit 1
+          fi
+          if ! [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::mobile_branch has characters a branch name does not"
+            exit 1
+          fi
+          full=$(gh api "repos/${MOBILE_REPOSITORY}/commits/${SHA:-$BRANCH}" --jq .sha)
+          # The commit must be on the branch: compare reports it as behind or identical.
+          status=$(gh api "repos/${MOBILE_REPOSITORY}/compare/${full}...${BRANCH}" --jq .status)
+          if [ "$status" != "identical" ] && [ "$status" != "ahead" ]; then
+            echo "::error::${full} is not on ${BRANCH} of ${MOBILE_REPOSITORY} (compare says ${status})"
+            exit 1
+          fi
+          echo "sha=${full}" >> "$GITHUB_OUTPUT"
+
+      - name: ci/checkout-tree
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ steps.commit.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/actions/compute-e2e-build-fingerprint
+          fetch-depth: 1
+
+      # What changes the compiled app and nothing else. mobile's own fingerprint (compute-e2e-build-fingerprint)
+      # also hashes the JavaScript: app/, types/, share_extension/, index.tsx, babel.config.js and metro.config.js.
+      # Here those go into the bundle instead, which is built on every run. assets/base/i18n stays in: fastlane writes
+      # every language's native Localizable.strings from it. package.json and package-lock.json stay in, since a
+      # native dependency changes there.
+      - name: ci/fingerprint
+        id: fingerprint
+        run: |
+          set -euo pipefail
+          paths=(
+            ios/ fastlane/ Gemfile Gemfile.lock
+            libraries/ patches/ scripts/
+            package.json package-lock.json app.json react-native.config.js .nvmrc .ruby-version
+            assets/base/release/ assets/base/i18n/ assets/override/ assets/fonts/ assets/sounds/ assets/certs/
+            .github/actions/prepare-ios-build/ .github/actions/prepare-mobile-build/ .github/actions/prepare-node-deps/
+          )
+          tree=$(git ls-tree -r HEAD -- "${paths[@]}")
+          if [ -z "$tree" ]; then
+            echo "::error::none of the native paths exist in this commit"
+            exit 1
+          fi
+          fingerprint=$(printf 'cache-version=%s\n%s\n' "$NATIVE_CACHE_VERSION" "$tree" | sha256sum | cut -d' ' -f1)
+          echo "fingerprint=${fingerprint}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Native fingerprint"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ steps.commit.outputs.sha }}\` |"
+            echo "| Paths hashed | $(wc -l <<< "$tree") files |"
+            echo "| Fingerprint | \`${fingerprint}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  lookup:
+    name: Look the native build up
+    needs: resolve
+    if: inputs.use_cache && !inputs.force_native_build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: lookup
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.resolve.outputs.native_fingerprint }}
+      built_repo: mattermost/mattermost-mobile
+      sha: ${{ needs.resolve.outputs.sha }}
+
+  # The bundle, as Xcode's "Bundle React Native code and images" phase makes it (react-native-xcode.sh: the CLI's
+  # bundle command with --dev false and no minification, then hermesc -O), with .env as e2e-test-build.yml writes it.
+  # The bundle's embedded source path differs from Xcode's; nothing else did, in a comparison with the bundle of a
+  # real build of the same commit.
+  bundle:
+    name: Build the JS bundle
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: ci/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: ci/prepare-node-deps
+        uses: ./.github/actions/prepare-node-deps
+        with:
+          save-cache: "false"
+
+      - name: ci/env
+        run: echo "RUNNING_E2E=true" > .env
+
+      - name: ci/bundle
+        env:
+          NODE_OPTIONS: --max_old_space_size=12000
+          NODE_ENV: production
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/js"
+          mkdir -p "$out"
+          node node_modules/react-native/cli.js bundle \
+            --entry-file index.tsx --platform ios --dev false --reset-cache --minify false \
+            --bundle-output "${RUNNER_TEMP}/main.js" --assets-dest "$out"
+          hermesc=node_modules/hermes-compiler/hermesc/linux64-bin/hermesc
+          "$hermesc" -emit-binary -max-diagnostic-width=80 -O -out "${out}/main.jsbundle" "${RUNNER_TEMP}/main.js"
+          test -s "${out}/main.jsbundle"
+          {
+            echo "### JS bundle"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| main.jsbundle | $(du -h "${out}/main.jsbundle" | cut -f1) |"
+            echo "| Assets | $(find "$out" -type f ! -name main.jsbundle | wc -l) files |"
+            echo "| Hermes | $(file -b "${out}/main.jsbundle" | cut -c1-80) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ci/upload-bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-js-bundle-${{ github.run_id }}
+          path: ${{ runner.temp }}/js
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The compiled app without a bundle: on a miss, with the cache off or forced past, and when a hit could not be
+  # downloaded or unpacked, so the cache stays an optimization. It waits for unpack, which is skipped on a miss.
+  # xcode-27 is the one runner label with Xcode 27, which the app needs (prepare-ios-build checks it).
+  native:
+    name: Build the native app
+    needs: [resolve, lookup, unpack]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' &&
+      (inputs.force_native_build || !inputs.use_cache || needs.lookup.outputs.hit != 'true' ||
+        needs.unpack.result != 'success')
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - name: ci/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: ci/prepare-ios-build
+        uses: ./.github/actions/prepare-ios-build
+        with:
+          intune-enabled: "false"
+          save-cache: "false"
+
+      - name: ci/env
+        run: echo "RUNNING_E2E=true" > .env
+
+      # SKIP_BUNDLING makes react-native-xcode.sh, which the app's "Bundle React Native code and images" phase runs,
+      # exit before it bundles: the app has no main.jsbundle until assemble adds one.
+      - name: ci/build-native
+        working-directory: ./fastlane
+        env:
+          SKIP_BUNDLING: "1"
+          TAG: ${{ needs.resolve.outputs.sha }}
+        run: bundle exec fastlane ios simulator --env ios.simulator
+
+      - name: ci/check-native
+        run: |
+          set -euo pipefail
+          zip=$(ls Mattermost-simulator-*.app.zip)
+          if unzip -l "$zip" | grep -q 'Mattermost.app/main.jsbundle$'; then
+            echo "::error::the native build embeds a main.jsbundle; SKIP_BUNDLING did not take"
+            exit 1
+          fi
+          ls -l "$zip"
+
+      - name: ci/upload-native
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-native-${{ github.run_id }}
+          path: Mattermost-simulator-*.app.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The cache only ever saves time: it fails neither this run nor assemble. mobile's own build is on main or a release
+  # branch only; here the cache role decides, by this repository's registered branches.
+  save-cache:
+    name: Save the native build to the cache
+    needs: [resolve, native]
+    if: ${{ !cancelled() && inputs.use_cache && needs.native.result == 'success' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: save
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.resolve.outputs.native_fingerprint }}
+      built_repo: mattermost/mattermost-mobile
+      sha: ${{ needs.resolve.outputs.sha }}
+      artifact: ios-native-${{ github.run_id }}
+
+  download:
+    name: Download the native build
+    needs: [resolve, lookup]
+    if: needs.lookup.outputs.hit == 'true' && !inputs.force_native_build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-cache.yml
+    with:
+      mode: download
+      account: ${{ inputs.account }}
+      build: ios-simulator-build
+      fingerprint: ${{ needs.resolve.outputs.native_fingerprint }}
+      artifact: ios-native-archive-${{ github.run_id }}
+      key: ${{ needs.lookup.outputs.key }}
+      etag: ${{ needs.lookup.outputs.etag }}
+      size: ${{ needs.lookup.outputs.size }}
+
+  # No credentials: the archive is a build's output, so this job has no id-token and the action's unpack mode, which
+  # checks every member against the manifest, cannot call AWS even by mistake.
+  unpack:
+    name: Unpack the cached native build
+    needs: download
+    if: needs.download.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: ci/setup-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: ci/checkout-manifest
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/e2e-test-stack-cache-manifest.json
+          sparse-checkout-cone-mode: false
+
+      - name: ci/download-archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ios-native-archive-${{ github.run_id }}
+          path: ${{ runner.temp }}/archive
+
+      - name: ci/unpack
+        # The toolkit PR's commit, until it is merged: then pin the merge commit on main.
+        uses: mattermost/mattermost-test-automation-toolkit/actions/e2e-test-stack/cache@657a976efdbc2b238660c59dac27df49e8f85d8f  # e2e-test-stack-cache-action
+        with:
+          mode: unpack
+          caller-key: test-public-project
+          build: ios-simulator-build
+          manifest: ${{ github.workspace }}/.github/e2e-test-stack-cache-manifest.json
+          archive-path: ${{ runner.temp }}/archive/archive.tar.gz
+          dest: ${{ runner.temp }}/unpacked
+
+      - name: ci/upload-native
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/unpacked/Mattermost-simulator-*.app.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The artifact the Mobile v2 lanes take: the native app with the bundle and its assets laid over it. A simulator
+  # app needs no new signature.
+  assemble:
+    name: Put the bundle into the native app
+    needs: [resolve, lookup, bundle, native, unpack]
+    if: >-
+      !cancelled() && needs.bundle.result == 'success' &&
+      (needs.native.result == 'success' || needs.unpack.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: ci/download-native
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ios-native-${{ github.run_id }}
+          path: ${{ runner.temp }}/native
+
+      - name: ci/download-bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ios-js-bundle-${{ github.run_id }}
+          path: ${{ runner.temp }}/js
+
+      - name: ci/assemble
+        env:
+          NATIVE_SOURCE: ${{ needs.native.result == 'success' && 'built' || 'cache' }}
+          NATIVE_FINGERPRINT: ${{ needs.resolve.outputs.native_fingerprint }}
+          COMMIT: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/assemble"
+          mkdir -p "$work"
+          unzip -q "${RUNNER_TEMP}"/native/Mattermost-simulator-*.app.zip -d "$work"
+          app="${work}/Mattermost.app"
+          test -d "$app"
+          if [ -e "${app}/main.jsbundle" ]; then
+            echo "::error::the native app already has a main.jsbundle"
+            exit 1
+          fi
+          cp "${RUNNER_TEMP}/js/main.jsbundle" "${app}/main.jsbundle"
+          # The assets sit under assets/ in the bundle's output, as they do in the app.
+          cp -R "${RUNNER_TEMP}/js/assets/." "${app}/assets/"
+          test -s "${app}/main.jsbundle"
+          mkdir -p "${RUNNER_TEMP}/out"
+          (cd "$work" && zip -qry "${RUNNER_TEMP}/out/Mattermost-simulator-arm64.app.zip" Mattermost.app)
+          {
+            echo "### Assembled app"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`${COMMIT}\` |"
+            echo "| Native build | ${NATIVE_SOURCE} |"
+            echo "| Native fingerprint | \`${NATIVE_FINGERPRINT}\` |"
+            echo "| main.jsbundle | $(du -h "${app}/main.jsbundle" | cut -f1) |"
+            echo "| Zip | $(du -h "${RUNNER_TEMP}/out/Mattermost-simulator-arm64.app.zip" | cut -f1) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ci/upload-app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-build-simulator-${{ github.run_id }}
+          path: ${{ runner.temp }}/out/Mattermost-simulator-arm64.app.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # The device of the Detox lanes. The app has no server to sign in to, so this only proves it installs and stays up.
+  smoke:
+    name: Launch it on iOS 26.5
+    needs: assemble
+    if: ${{ !cancelled() && inputs.smoke && needs.assemble.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: ci/download-app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ios-build-simulator-${{ github.run_id }}
+          path: ${{ runner.temp }}/app
+
+      - name: ci/launch
+        run: |
+          set -euo pipefail
+          unzip -q "${RUNNER_TEMP}"/app/*.zip -d "${RUNNER_TEMP}/app"
+          # The image already has an iPhone 17 Pro for each iOS runtime.
+          id=$(xcrun simctl list devices "iOS 26.5" | grep -m1 "iPhone 17 Pro (" | grep -oE '[0-9A-F-]{36}' || true)
+          if [ -z "$id" ]; then
+            echo "::error::no iPhone 17 Pro on iOS 26.5 on this image"
+            exit 1
+          fi
+          xcrun simctl boot "$id" || true
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" "${RUNNER_TEMP}/app/Mattermost.app"
+          xcrun simctl launch "$id" com.mattermost.rnbeta
+          sleep 30
+          # launchctl lists a running app with its pid; a crashed one has "-".
+          pid=$(xcrun simctl spawn "$id" launchctl list | awk '/UIKitApplication:com.mattermost.rnbeta/ {print $1}' | head -1)
+          xcrun simctl io "$id" screenshot "${RUNNER_TEMP}/launch.png"
+          if ! [[ "$pid" =~ ^[0-9]+$ ]]; then
+            echo "::error::the app is not running 30s after launch (launchctl pid '${pid}')"
+            exit 1
+          fi
+          echo "the app is running as pid ${pid}"
+
+      - name: ci/upload-screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-launch-screenshot-${{ github.run_id }}
+          path: ${{ runner.temp }}/launch.png
+          if-no-files-found: ignore
+          retention-days: 7

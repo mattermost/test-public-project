@@ -85,7 +85,11 @@ on:
       ios_device_os_name:
         description: "Simulator OS version"
         type: string
-        default: "iOS 26.2"
+        default: "iOS 26.5"
+      batch_size:
+        description: "Specs per Test System IO lease. One lease is one Detox invocation on the worker's simulator (one worker, so its specs run in order), so a larger batch pays Detox, Jest and global setup once per lease."
+        type: string
+        default: "3"
     outputs:
       report-url:
         description: "Test System IO report for this lane"
@@ -324,8 +328,10 @@ jobs:
       !cancelled() &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    runs-on: macos-15
-    # Setup and simulator boot (up to ~16 min), Start Metro (25), dispatch-run (150), and margin; the 4h batch TTL
+    # macos-26 ships the iOS 26.x runtimes and a ready simulator for each, and it is what the v2 Maestro lane runs on. The app is a
+    # Release build with its bundle embedded, so the old macos-15 pin for Metro timing does not apply.
+    runs-on: macos-26
+    # Setup and simulator boot (up to ~16 min), dispatch-run (150), and margin; the 4h batch TTL
     # still leaves time for the macOS runner queue.
     timeout-minutes: 210
     permissions:
@@ -362,9 +368,6 @@ jobs:
           credentials-key: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
           layout: v2
 
-      - name: ci/prepare-node-deps
-        uses: ./.github/actions/prepare-node-deps
-
       - name: Cache Homebrew packages
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
@@ -374,7 +377,13 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-v1
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-
 
+      # applesimutils is the one tool Detox needs that the macos-26 image does not have.
       - name: Install Homebrew Dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
           brew tap wix/brew
           brew trust wix/brew
@@ -426,9 +435,6 @@ jobs:
         if: steps.detox-framework-cache.outputs.cache-hit != 'true'
         run: cd detox && npx detox build-framework-cache
 
-      - name: Set .env with RUNNING_E2E=true
-        run: echo "RUNNING_E2E=true" > .env
-
       - name: ci/e2e-test-stack-webhook
         if: needs.prepare.outputs.webhook == 'true'
         run: |
@@ -437,40 +443,27 @@ jobs:
             echo "WEBHOOK_SIDECAR=e2e-test-stack"
           } >> "$GITHUB_ENV"
 
+      # The macos-26 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device
+      # and boots it once with the autofill restrictions set, installs the app, and pre-warms it. Maestro's lanes
+      # run the same script.
       - name: Boot iOS Simulator
-        run: bash detox/scripts/boot_ios_simulator_ci.sh
+        run: bash detox/scripts/preboot_ios_simulator.sh
 
       # Pins Detox to the booted simulator (SIMULATOR_ID), which has the app installed.
       - name: ci/detox-config
         run: cd detox && npm run detox:config-gen
 
-      # Metro keeps its transform cache in os.tmpdir()/metro-cache. On macOS os.tmpdir() is a per-user $TMPDIR under
-      # /var/folders, so Start Metro sets TMPDIR to the path restore and save share. Entries are keyed by file content,
-      # so a cache from older app sources still serves every unchanged file.
-      - name: Restore Metro cache
-        id: metro-cache
-        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/metro-tmp/metro-cache
-          key: ${{ runner.os }}-${{ runner.arch }}-metro-${{ hashFiles('package-lock.json', 'babel.config.js', 'metro.config.js', 'patches/**') }}-${{ hashFiles('index.tsx', 'app/**', 'share_extension/**', 'types/**') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-metro-${{ hashFiles('package-lock.json', 'babel.config.js', 'metro.config.js', 'patches/**') }}-
-
-      - name: Start Metro
-        timeout-minutes: 25
-        env:
-          TMPDIR: ${{ runner.temp }}/metro-tmp
-        run: bash detox/scripts/start_metro_detached.sh
-
-      # One worker saves: every worker transforms the same files, and actions/cache archives the cache before it
-      # finds the key taken, so the others would only spend time.
-      # test-public-project: no fork input, so no fork check.
-      - name: Save Metro cache
-        if: matrix.worker == 1 && steps.metro-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
-        with:
-          path: ${{ runner.temp }}/metro-tmp/metro-cache
-          key: ${{ steps.metro-cache.outputs.cache-primary-key }}
+      # The simulator build is Release with main.jsbundle embedded (fastlane's simulator lane builds Release), and
+      # AppDelegate loads the bundle from disk outside DEBUG, so the app never asks Metro for a bundle and no
+      # packager runs on the worker. Fail early on a Debug build, which would need one.
+      - name: Check the app embeds its JS bundle
+        run: |
+          app=$(find mobile-artifacts -maxdepth 1 -name '*.app' -print -quit)
+          if [ -z "$app" ] || [ ! -s "$app/main.jsbundle" ]; then
+            echo "::error::the iOS simulator build has no embedded main.jsbundle; it is a Debug build, which needs Metro, and this lane starts none"
+            exit 1
+          fi
+          echo "Embedded bundle: $(du -h "$app/main.jsbundle" | cut -f1)"
 
       # test-public-project: production Test System IO, as in begin.
       - name: ci/dispatch-run
@@ -485,7 +478,7 @@ jobs:
           github-token: ${{ github.token }}
           gh-job-name: dispatch-run-${{ inputs.lane }}-${{ matrix.worker }}
           detox-config: ${{ inputs.detox_config }}
-          batch-size: "1"
+          batch-size: ${{ inputs.batch_size }}
           detox-max-workers: "1"
 
   summary:
