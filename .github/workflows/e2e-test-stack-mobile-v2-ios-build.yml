@@ -128,6 +128,30 @@ jobs:
             .github/actions/prepare-ios-build/ .github/actions/prepare-mobile-build/ .github/actions/prepare-node-deps/
           )
           tree=$(git ls-tree -r HEAD -- "${paths[@]}")
+          # The build number and version change on every release bump (a third of the commits that touch the native
+          # inputs) and nothing else, so those lines are left out of the hash: the four files that carry them are
+          # hashed with the numbers blanked. A cached app keeps the number it was built with, which no lane reads.
+          versioned=(
+            ios/Mattermost.xcodeproj/project.pbxproj
+            ios/Mattermost/Info.plist ios/MattermostShare/Info.plist ios/NotificationService/Info.plist
+          )
+          tree=$(grep -vFf <(printf '\t%s\n' "${versioned[@]}") <<< "$tree")
+          for f in "${versioned[@]}"; do
+            blank=$(git show "HEAD:${f}" | perl -0pe '
+              s/(CURRENT_PROJECT_VERSION = )[^;]*;/${1}0;/g;
+              s/(MARKETING_VERSION = )[^;]*;/${1}0;/g;
+              s{(<key>CFBundleVersion</key>\s*<string>)[^<]*}{${1}0}g;
+              s{(<key>CFBundleShortVersionString</key>\s*<string>)[^<]*}{${1}0}g;
+            ' | sha256sum | cut -d' ' -f1)
+            tree+=$'\n'"${blank}  ${f}"
+          done
+          # A version bump also sets the app's version in package.json and package-lock.json, the dependencies' file.
+          tree=$(grep -vE $'\t(package\\.json|package-lock\\.json)$' <<< "$tree")
+          for f in package.json package-lock.json; do
+            blank=$(git show "HEAD:${f}" | jq -S 'del(.version) | del(.packages[""].version)' | sha256sum | cut -d' ' -f1)
+            tree+=$'\n'"${blank}  ${f}"
+          done
+          tree=$(LC_ALL=C sort <<< "$tree")
           if [ -z "$tree" ]; then
             echo "::error::none of the native paths exist in this commit"
             exit 1
