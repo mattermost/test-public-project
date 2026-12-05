@@ -236,9 +236,10 @@ jobs:
             exit 1
           fi
           # Mobile's E2E workflow builds its MOBILE_VERSION input, which may differ from the run's head; the build job's
-          # checkout step logs the commit it built. The check above holds only when it is the head.
+          # checkout step logs the commit it built. The check above holds only when it is the head. mobile's E2E Tests -
+          # App Build calls the build as a reusable workflow, so its job is named "Build / <job>" there.
           if ! job=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
-            --jq ".jobs[] | select(.name == \"${build_job}\") | .id" 2>&1); then
+            --jq ".jobs[] | select(.name == \"${build_job}\" or (.name | endswith(\" / ${build_job}\"))) | .id" 2>&1); then
             echo "::error::the jobs of run ${run_id} of ${MOBILE_REPOSITORY} could not be read: ${job}"
             exit 1
           fi
