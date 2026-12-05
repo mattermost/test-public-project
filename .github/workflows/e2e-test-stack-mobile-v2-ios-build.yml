@@ -251,6 +251,9 @@ jobs:
         working-directory: ./fastlane
         env:
           SKIP_BUNDLING: "1"
+          # arm64 only: the lanes run on Apple Silicon, and the default fat build spends half the compile on x86_64.
+          # Read by mobile's fastlane simulator lane (ignored by one without it).
+          SIMULATOR_HOST_ARCH_ONLY: "1"
           TAG: ${{ needs.resolve.outputs.sha }}
         run: bundle exec fastlane ios simulator --env ios.simulator
 

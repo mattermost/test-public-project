@@ -455,6 +455,17 @@ jobs:
       - name: Grant notification permission
         run: applesimutils --byId "$SIMULATOR_ID" --bundle com.mattermost.rnbeta --setPermissions notifications=YES
 
+      # What the app opens on after the grant, before Detox: if anything still covers it (an alert, a sheet), it shows
+      # here, uploaded below. Failed Detox taps ("View is not hittable") only say that something does.
+      - name: Screenshot the app before Detox
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim-shots"
+          xcrun simctl launch "$SIMULATOR_ID" com.mattermost.rnbeta
+          sleep 20
+          xcrun simctl io "$SIMULATOR_ID" screenshot "$RUNNER_TEMP/sim-shots/before-detox.png"
+          xcrun simctl terminate "$SIMULATOR_ID" com.mattermost.rnbeta
+
       # Pins Detox to the booted simulator (SIMULATOR_ID), which has the app installed.
       - name: ci/detox-config
         run: cd detox && npm run detox:config-gen
@@ -486,6 +497,23 @@ jobs:
           detox-config: ${{ inputs.detox_config }}
           batch-size: ${{ inputs.batch_size }}
           detox-max-workers: "1"
+
+      - name: Screenshot the simulator after the run
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim-shots"
+          xcrun simctl io "$SIMULATOR_ID" screenshot "$RUNNER_TEMP/sim-shots/after-run.png"
+
+      - name: Upload simulator screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sim-screenshots-${{ inputs.lane }}-${{ matrix.worker }}
+          path: ${{ runner.temp }}/sim-shots
+          if-no-files-found: ignore
+          retention-days: 3
 
   summary:
     name: summary
