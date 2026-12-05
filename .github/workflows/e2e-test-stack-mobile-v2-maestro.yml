@@ -12,7 +12,9 @@ name: E2E Test Stack - Mobile v2 Maestro
 # repository's e2e-test-stack/scripts/maestro-unit-hook.sh, which resets the app, patches the config a gated flow needs
 # and confirms the restore after it; dispatch-run scrubs the seeded secrets and the admin password (redact-env-keys)
 # from each flow's output before it reports or uploads it. The summary job's Test System IO result is the lane's
-# result; a lane where no flow passed fails (fail-if-no-passed). Matterwick's template and the v1 lanes are unchanged.
+# result; a lane where no flow passed fails (fail-if-no-passed). e2e-test-ci.yml posts it as the lane's commit status,
+# status_context (e2e-test/maestro-<ios|android>-<device>), which the report also names, as the Detox v2 templates do.
+# Matterwick's template and the v1 lanes are unchanged.
 #
 # create is the existing workflow. begin runs after create, because the orchestrator idles a run out while it waits
 # for the first lease.
@@ -22,24 +24,27 @@ name: E2E Test Stack - Mobile v2 Maestro
 # prepare's identity and begin's run: summary reads the same results, and a re-run worker finds no flow left to lease.
 # It only helps when workers failed before every flow was reported.
 #
-# test-public-project: mattermost-mobile's .github/workflows/e2e-maestro-template-v2.yml (b2b432334, on
-# cursor/maestro-v2-tsio-84f4 for e2e-tests-maestro-v2), copied as is but for the lines marked "test-public-project:".
+# test-public-project: mattermost-mobile's .github/workflows/e2e-maestro-template-v2.yml (cd8d93a0c, PR 10402), copied
+# as is but for the lines marked "test-public-project:".
 # Called by e2e-test-stack-mobile-v2.yml, which re-uploads the app into this run, checks the commit under test
 # (commit_sha, a mattermost-mobile commit) and destroys the batch. Its jobs check out mattermost-mobile at commit_sha,
 # use this repository's create and sites copy, and report to production Test System IO under this repository, as
 # tsio_name. With specs, begin finds the flows under those paths instead of all of detox/maestro/flows.
 #
-# test-public-project: this copy runs mattermost-test-system-io's cursor/maestro-hooks-318a branch (PR 156), and uses
-# its per-flow hooks, maestro-env-file, redact-env-keys, multi-path maestro-flow-path, maestro-exclude-paths and
-# fail-if-no-passed in place of mobile's tsio_maestro.sh wrapper, workflow glue and flow-count check. tsio_maestro.sh
-# still prints the --env list (`env`); maestro-unit-hook.sh mirrors its `test` per-flow steps and config_for_flow,
-# which must change with it.
+# test-public-project: this copy uses Test System IO's per-flow hooks, maestro-env-file, redact-env-keys, multi-path
+# maestro-flow-path, maestro-exclude-paths and fail-if-no-passed in place of mobile's tsio_maestro.sh wrapper, workflow
+# glue and flow-count check. tsio_maestro.sh still prints the --env list (`env`); maestro-unit-hook.sh mirrors its
+# `test` per-flow steps and config_for_flow, which must change with it.
 
 on:
   workflow_call:
     inputs:
       lane:
         description: "Lane: maestro-ios or maestro-android"
+        type: string
+        required: true
+      status_context:
+        description: "The lane's commit status, which E2E Tests posts and the Test System IO report names"
         type: string
         required: true
       platform:
@@ -91,6 +96,22 @@ on:
         description: "Workers, each with its own server"
         type: string
         default: "3"
+      ios_device_name:
+        description: "iOS simulator name"
+        type: string
+        default: "iPhone 17 Pro"
+      ios_device_os_name:
+        description: "iOS simulator OS version"
+        type: string
+        default: "iOS 26.2"
+      android_avd_name:
+        description: "Android emulator name; the AVD is <name>_api_<level>"
+        type: string
+        default: "detox_pixel_8"
+      android_api_level:
+        description: "Android API level"
+        type: string
+        default: "35"
     outputs:
       report-url:
         description: "Test System IO report for this lane"
@@ -107,11 +128,12 @@ defaults:
 
 env:
   ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id || github.run_id }}
-  # Keep Maestro device targets identical to detox/.detoxrc.json and e2e-*-template.yml.
-  E2E_IOS_DEVICE_NAME: iPhone 17 Pro
-  E2E_IOS_DEVICE_OS_VERSION: iOS 26.2
-  E2E_ANDROID_AVD_NAME: detox_pixel_8
-  E2E_ANDROID_API_LEVEL: "35"
+  # e2e-test-ci.yml passes the lane's device, which also names its commit status. Keep the defaults identical to
+  # detox/.detoxrc.json and e2e-*-template.yml.
+  E2E_IOS_DEVICE_NAME: ${{ inputs.ios_device_name }}
+  E2E_IOS_DEVICE_OS_VERSION: ${{ inputs.ios_device_os_name }}
+  E2E_ANDROID_AVD_NAME: ${{ inputs.android_avd_name }}
+  E2E_ANDROID_API_LEVEL: ${{ inputs.android_api_level }}
   RUNNING_E2E: "true"
   # test-public-project: the repository every job checks out at commit_sha.
   MOBILE_REPOSITORY: mattermost/mattermost-mobile
@@ -417,7 +439,7 @@ jobs:
       # test-public-project: production Test System IO, never mobile's staging switch.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -717,7 +739,7 @@ jobs:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
           MAESTRO_HOOK_PLATFORM: ios
           MAESTRO_HOOK_DEVICE: ${{ env.SIMULATOR_ID }}
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -1185,7 +1207,7 @@ jobs:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
           MAESTRO_HOOK_PLATFORM: android
           MAESTRO_HOOK_DEVICE: ""
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -1325,12 +1347,12 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@cursor/maestro-hooks-318a # the branch of mattermost-test-system-io PR 156, under test
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
           composite-identity: ${{ needs.prepare.outputs.identity }}
-          commit-status-context: e2e-test-stack/${{ inputs.lane }}
+          commit-status-context: ${{ inputs.status_context }}
           update-commit-status: "false"
           fail-on-test-failures: "true"
           ref-branch: ${{ needs.prepare.outputs.branch }}
