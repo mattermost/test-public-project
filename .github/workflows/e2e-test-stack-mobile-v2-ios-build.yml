@@ -17,7 +17,7 @@ run-name: "Mobile v2 iOS build · ${{ inputs.mobile_branch }}${{ inputs.mobile_s
 #            runner, with the Hermes compiler of the commit's own node_modules
 #
 # assemble puts the bundle into the native app and uploads ios-build-simulator-<run id>, the artifact the Mobile v2
-# lanes take. smoke installs it on the iOS 26.2 simulator of macos-26, the device the Detox lanes use, and checks that
+# lanes take. smoke installs it on the iOS 26.5 simulator of macos-26, the device the Detox lanes use, and checks that
 # the app stays up: the native app is built by Xcode 27 (xcode-27 has only iOS 27 runtimes) and runs there on iOS 26.
 #
 # Jobs marked "test-public-project:" exist only to run this here.
@@ -52,7 +52,7 @@ on:
         options: ["dev", "prod"]
         default: "dev"
       smoke:
-        description: "Install and launch the assembled app on macos-26's iOS 26.2 simulator"
+        description: "Install and launch the assembled app on macos-26's iOS 26.5 simulator"
         required: false
         type: boolean
         default: true
@@ -424,7 +424,7 @@ jobs:
 
   # The device of the Detox lanes. The app has no server to sign in to, so this only proves it installs and stays up.
   smoke:
-    name: Launch it on iOS 26.2
+    name: Launch it on iOS 26.5
     needs: assemble
     if: inputs.smoke && needs.assemble.result == 'success'
     runs-on: macos-26
@@ -440,9 +440,11 @@ jobs:
         run: |
           set -euo pipefail
           unzip -q "${RUNNER_TEMP}"/app/*.zip -d "${RUNNER_TEMP}/app"
-          id=$(xcrun simctl list devices | grep "iPhone 17 Pro" | grep -m1 -oE '[0-9A-F-]{36}' || true)
+          # The image already has an iPhone 17 Pro for each iOS runtime.
+          id=$(xcrun simctl list devices "iOS 26.5" | grep -m1 "iPhone 17 Pro (" | grep -oE '[0-9A-F-]{36}' || true)
           if [ -z "$id" ]; then
-            id=$(xcrun simctl create smoke "iPhone 17 Pro" com.apple.CoreSimulator.SimRuntime.iOS-26-2)
+            echo "::error::no iPhone 17 Pro on iOS 26.5 on this image"
+            exit 1
           fi
           xcrun simctl boot "$id" || true
           xcrun simctl bootstatus "$id" -b

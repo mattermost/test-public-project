@@ -85,7 +85,7 @@ on:
       ios_device_os_name:
         description: "Simulator OS version"
         type: string
-        default: "iOS 26.2"
+        default: "iOS 26.5"
       batch_size:
         description: "Specs per Test System IO lease. One lease is one Detox invocation on the worker's simulator (one worker, so its specs run in order), so a larger batch pays Detox, Jest and global setup once per lease."
         type: string
@@ -328,7 +328,7 @@ jobs:
       !cancelled() &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    # macos-26 ships the iOS 26.2 runtime and a ready simulator, and it is what the v2 Maestro lane runs on. The app is a
+    # macos-26 ships the iOS 26.x runtimes and a ready simulator for each, and it is what the v2 Maestro lane runs on. The app is a
     # Release build with its bundle embedded, so the old macos-15 pin for Metro timing does not apply.
     runs-on: macos-26
     # Setup and simulator boot (up to ~16 min), dispatch-run (150), and margin; the 4h batch TTL
@@ -368,9 +368,6 @@ jobs:
           credentials-key: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
           layout: v2
 
-      - name: ci/prepare-node-deps
-        uses: ./.github/actions/prepare-node-deps
-
       - name: Cache Homebrew packages
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
@@ -380,7 +377,13 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-v1
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-
 
+      # applesimutils is the one tool Detox needs that the macos-26 image does not have.
       - name: Install Homebrew Dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
           brew tap wix/brew
           brew trust wix/brew
@@ -432,9 +435,6 @@ jobs:
         if: steps.detox-framework-cache.outputs.cache-hit != 'true'
         run: cd detox && npx detox build-framework-cache
 
-      - name: Set .env with RUNNING_E2E=true
-        run: echo "RUNNING_E2E=true" > .env
-
       - name: ci/e2e-test-stack-webhook
         if: needs.prepare.outputs.webhook == 'true'
         run: |
@@ -443,8 +443,11 @@ jobs:
             echo "WEBHOOK_SIDECAR=e2e-test-stack"
           } >> "$GITHUB_ENV"
 
+      # The macos-26 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device
+      # and boots it once with the autofill restrictions set, installs the app, and pre-warms it. Maestro's lanes
+      # run the same script.
       - name: Boot iOS Simulator
-        run: bash detox/scripts/boot_ios_simulator_ci.sh
+        run: bash detox/scripts/preboot_ios_simulator.sh
 
       # Pins Detox to the booted simulator (SIMULATOR_ID), which has the app installed.
       - name: ci/detox-config

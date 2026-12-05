@@ -573,7 +573,7 @@ jobs:
       specs: ${{ inputs.specs }}
       artifact_run_id: ${{ github.run_id }}
       ios_device_name: ${{ inputs.lane == 'detox-ipad' && 'iPad Pro 13-inch (M5)' || 'iPhone 17 Pro' }}
-      ios_device_os_name: "iOS 26.2"
+      ios_device_os_name: "iOS 26.5"
       parallelism: ${{ inputs.parallelism }}
       detox_config: ${{ inputs.lane == 'detox-ipad' && 'ios.ipad.debug' || 'ios.sim.debug' }}
       batch_size: ${{ inputs.batch_size != '' && inputs.batch_size || (inputs.lane == 'detox-ipad' && '1' || '3') }}
