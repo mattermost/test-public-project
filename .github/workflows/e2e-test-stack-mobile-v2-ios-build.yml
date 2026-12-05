@@ -216,14 +216,16 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # The compiled app without a bundle, on a miss. xcode-27 is the one runner label with Xcode 27, which the app needs
-  # (prepare-ios-build checks it).
+  # The compiled app without a bundle: on a miss, with the cache off or forced past, and when a hit could not be
+  # downloaded or unpacked, so the cache stays an optimization. It waits for unpack, which is skipped on a miss.
+  # xcode-27 is the one runner label with Xcode 27, which the app needs (prepare-ios-build checks it).
   native:
     name: Build the native app
-    needs: [resolve, lookup]
+    needs: [resolve, lookup, unpack]
     if: >-
       !cancelled() && needs.resolve.result == 'success' &&
-      (inputs.force_native_build || !inputs.use_cache || needs.lookup.outputs.hit != 'true')
+      (inputs.force_native_build || !inputs.use_cache || needs.lookup.outputs.hit != 'true' ||
+        needs.unpack.result != 'success')
     runs-on: xcode-27
     timeout-minutes: 120
     steps:
@@ -276,7 +278,7 @@ jobs:
   save-cache:
     name: Save the native build to the cache
     needs: [resolve, native]
-    if: inputs.use_cache && needs.native.result == 'success'
+    if: ${{ !cancelled() && inputs.use_cache && needs.native.result == 'success' }}
     permissions:
       contents: read
       id-token: write
@@ -426,7 +428,7 @@ jobs:
   smoke:
     name: Launch it on iOS 26.5
     needs: assemble
-    if: inputs.smoke && needs.assemble.result == 'success'
+    if: ${{ !cancelled() && inputs.smoke && needs.assemble.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
