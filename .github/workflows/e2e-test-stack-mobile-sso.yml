@@ -13,7 +13,7 @@ run-name: "Mobile E2E SSO (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch 
 # tests and never builds. A mattermost-mobile run is accepted when it built its own head, or when it is a successful
 # E2E Tests - App Build run dispatched from main or a release branch for a pull request commit (the usual case): its
 # e2e-build-manifest artifact must name the artifact, target and commit, the build must not be a fork's, and the commit
-# must be on main or the head of an open or merged pull request of mattermost-mobile itself. For detox-ios-sso the build
+# must be on main or the head of an open pull request of mattermost-mobile itself (not a fork's). For detox-ios-sso the build
 # can instead come from a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, given with build_sha
 # (the mattermost-mobile commit it built), as e2e-test-stack-mobile-v2.yml takes it; no such route exists for Android,
 # as in v2. The tests run from
@@ -42,7 +42,7 @@ on:
         type: choice
         options: ["detox-ios-sso", "detox-android-sso"]
       build_artifact:
-        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>, of a run that built its own head or of an E2E Tests - App Build run for a same-repository pull request commit; or, for detox-ios-sso, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
+        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>, of a run that built its own head or of an E2E Tests - App Build run for a commit on main or the head of an open pull request of mattermost-mobile (not a fork); or, for detox-ios-sso, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
         required: true
         type: string
       build_sha:
@@ -314,7 +314,7 @@ jobs:
           pr_build_problem() {
             local info path event conclusion run_branch mname ids mid zip manifest members pr_number status prs
             if ! info=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}" \
-              --jq '[.path, .event, .conclusion, .head_branch] | @tsv' 2>&1); then
+              --jq '[.path // "none", .event // "none", .conclusion // "none", .head_branch // "none"] | @tsv' 2>&1); then
               echo "run ${run_id} could not be read again: ${info}"
               return 1
             fi
@@ -354,36 +354,37 @@ jobs:
               return 1
             fi
             # The build's record: written by finalize for this run, this target and this artifact, of a build that
-            # ran in the run itself (not restored from the cache), of the commit the build job's log names, and not a
+            # ran in the run itself (not restored from the cache: cache_hit is false), of the commit the build job's log names, and not a
             # fork's pull request.
-            if ! jq -e --arg repo "$MOBILE_REPOSITORY" --arg run "$run_id" --arg target "$app" --arg artifact "$name" --arg sha "$built" '
+            if ! jq -e --arg repo "$MOBILE_REPOSITORY" --arg run "$run_id" --arg target "$app" --arg artifact "$name" --arg sha "$built" --arg branch "$run_branch" '
               .schema == 1 and .repository == $repo
               and .workflow == ($repo + "/.github/workflows/e2e-test-app-build.yml")
               and (.run_id | tostring) == $run and .target == $target and .artifact == $artifact
               and .commit_sha == $sha and .fork == false and .result == "success" and .mode == "dispatch"
-              and (.ref | type == "string" and test("^(main|release-[0-9]+\\.[0-9]+)$"))
+              and (.ref | type == "string" and test("^(main|release-[0-9]+\\.[0-9]+)$")) and .ref == $branch
+              and .cache_hit == false
               and (.pr_number == null or (.pr_number | type == "number"))' "$manifest" > /dev/null; then
               echo "the build manifest does not describe a successful, non-fork ${app} build of ${built:0:12} by this run"
               return 1
             fi
             pr_number=$(jq -r '.pr_number // empty' "$manifest")
             # The built commit is on main, or is the head of a pull request of mattermost-mobile itself (not a fork's)
-            # that is open or merged.
+            # (the pull requests API lists only open ones for a commit that is not on main).
             status=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/compare/${built}...main" --jq .status 2>/dev/null || true)
             if [ "$status" = ahead ] || [ "$status" = identical ]; then
               return 0
             fi
             if ! prs=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/commits/${built}/pulls?per_page=100" \
-              --jq ".[] | select(.head.sha == \"${built}\" and .head.repo.full_name == \"${MOBILE_REPOSITORY}\" and (.state == \"open\" or .merged_at != null)) | .number" 2>&1); then
+              --jq ".[] | select(.head.sha == \"${built}\" and .head.repo.full_name == \"${MOBILE_REPOSITORY}\" and .state == \"open\") | .number" 2>&1); then
               echo "the pull requests of ${built:0:12} could not be read: ${prs}"
               return 1
             fi
             if [ -z "$prs" ]; then
-              echo "${built:0:12} is not on main and is not the head of an open or merged pull request of ${MOBILE_REPOSITORY} (a fork's does not count)"
+              echo "${built:0:12} is not on main and is not the head of an open pull request of ${MOBILE_REPOSITORY} (a fork's does not count)"
               return 1
             fi
             if [ -n "$pr_number" ] && ! grep -qx "$pr_number" <<< "$prs"; then
-              echo "the build manifest names pull request ${pr_number}, which is not an open or merged pull request of ${MOBILE_REPOSITORY} with head ${built:0:12}"
+              echo "the build manifest names pull request ${pr_number}, which is not an open pull request of ${MOBILE_REPOSITORY} with head ${built:0:12}"
               return 1
             fi
             return 0
