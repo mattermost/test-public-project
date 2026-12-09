@@ -30,13 +30,14 @@ runs:
         node-version: "26"
         package-manager-cache: false
 
+    # Every ready server of the batch is in instances, index-aligned; the worker's own is picked from it below.
     - name: open
       id: open
       uses: mattermost/mattermost-test-automation-toolkit/actions/e2e-test-stack/open@d6488ead2b451fe6f6ecf687c4d46467b896b514  # main
       with:
         caller-key: test-public-project
         batch: ${{ inputs.batch }}
-        index: ${{ fromJSON(inputs.shard) - 1 }}
+        index: "0"
         credentials-key: ${{ inputs.credentials-key }}
 
     # The facts are the stack's: keycloak.realm, keycloak.public_url, keycloak.service_provider_identifier,
@@ -49,6 +50,10 @@ runs:
         INSTANCES: ${{ steps.open.outputs.instances }}
       run: |
         set -euo pipefail
+        if ! [[ "$SHARD" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::shard must be a positive integer"
+          exit 1
+        fi
         index=$((SHARD - 1))
         instance=$(jq -c --argjson i "$index" '.[$i] // empty' <<< "$INSTANCES")
         if [ -z "$instance" ]; then
