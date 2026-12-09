@@ -1,0 +1,613 @@
+---
+name: E2E Test Stack - Mobile SSO
+run-name: "Mobile E2E SSO (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch }} · ${{ inputs.specs != '' && 'selected specs' || 'Detox configuration' }} · ${{ inputs.parallelism }} worker(s)"
+
+# By hand only: runs mattermost-mobile's SSO Detox specs (detox/e2e/test/products/sso) on e2e-test-stack servers that
+# run Keycloak and OpenLDAP next to Mattermost, as an SSO sibling of e2e-test-stack-mobile-v2.yml, whose resolve and
+# validation steps it copies. The lanes are detox-ios-sso and detox-android-sso. Mobile's regular Detox configurations
+# keep the SSO specs out of their runs, because they need a real identity provider; the SSO configurations
+# (ios.sim.sso.debug, android.emu.sso.debug) run only those specs.
+#
+# The app is not built here: the run takes the build a mobile E2E run uploaded, by its artifact link
+# (ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso). The tests run from
+# mobile_test_sha on mobile_test_branch (or the branch's head), which may differ from the build's commit only under
+# detox/ and .github/ and in Markdown files, and which must define the lane's SSO Detox configuration.
+#
+# One batch with a server per Test System IO worker, at least 3 as the specs use SITE_2 and SITE_3, each with its own
+# Keycloak and OpenLDAP; the stack picks c7i.large servers for Keycloak, and the batch lives at most 4 hours. Each
+# worker exports its own server's Keycloak facts as the KEYCLOAK_* variables (e2e-test-stack-mobile-keycloak). Results
+# go to Test System IO under this repository as mobile-sso-detox-ios and mobile-sso-detox-android.
+#
+# When the lane passes, or the run is cancelled, the batch is destroyed; when it fails, its logs are collected and
+# the batch is kept until its 4-hour TTL. "Re-run all jobs" creates a new batch and registers a new Test System IO run;
+# "Re-run failed jobs" keeps the attempt's batch and run, so it only helps when workers failed before every test was
+# reported, within the batch's TTL.
+#
+# Jobs marked "test-public-project:" exist only to run mobile's lane here; the others mirror a job in
+# e2e-test-stack-mobile-v2.yml.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Lane to run; the build artifact must be its own kind"
+        required: true
+        type: choice
+        options: ["detox-ios-sso", "detox-android-sso"]
+      build_artifact:
+        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>"
+        required: true
+        type: string
+      mobile_test_branch:
+        description: "mattermost-mobile branch whose tests run; its app files must match the build's commit and it must define the SSO Detox configurations"
+        required: false
+        type: string
+        default: "main"
+      mobile_test_sha:
+        description: "A commit SHA (7 to 40 hex characters) on mobile_test_branch to test; empty for the branch's head"
+        required: false
+        type: string
+        default: ""
+      specs:
+        description: "Space-separated paths relative to detox/ of the SSO specs to queue, e.g. e2e/test/products/sso/sso_saml_login.e2e.ts, empty for every spec of the lane's SSO Detox configuration"
+        required: false
+        type: string
+        default: ""
+      parallelism:
+        description: "Test System IO workers, 3 to 32, each on its own server with its own Keycloak and OpenLDAP"
+        required: false
+        type: string
+        default: "3"
+      account:
+        description: "AWS account whose control plane runs the batch"
+        required: false
+        type: choice
+        options: ["prod", "dev"]
+        default: "prod"
+      channel:
+        description: "Control plane channel"
+        required: false
+        type: choice
+        options: ["v1", "edge"]
+        default: "v1"
+      server_image:
+        description: "Mattermost enterprise server image (mattermost/ or mattermostdevelopment/), by tag, or master, latest (the latest mattermost/mattermost release) or esr (the newest Extended Support Release patch). Empty is master, mattermostdevelopment/mattermost-enterprise-edition:master"
+        required: false
+        type: string
+        default: ""
+      android_runner:
+        description: "Runner for the Android workers; only ubuntu-24.04 until this repository is granted a larger runner"
+        required: false
+        type: string
+        default: "ubuntu-24.04"
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_REPOSITORY: mattermost/mattermost-mobile
+
+jobs:
+  # test-public-project: checks the link names a build of mattermost-mobile, of the lane's kind, that has not
+  # expired, from a run of mobile's own code that built its head; finds the commit under test on mobile_test_branch,
+  # and checks that it defines the lane's SSO Detox configuration and differs from the build only under detox/ and
+  # .github/ and in Markdown files.
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      run_id: ${{ steps.artifact.outputs.run_id }}
+      repository: ${{ steps.artifact.outputs.repository }}
+      artifact_id: ${{ steps.artifact.outputs.artifact_id }}
+      platform: ${{ steps.artifact.outputs.platform }}
+      app: ${{ steps.artifact.outputs.app }}
+      test_sha: ${{ steps.test-commit.outputs.sha }}
+      test_branch: ${{ steps.test-commit.outputs.branch }}
+      batch: ${{ steps.lane.outputs.batch }}
+      detox_config: ${{ steps.lane.outputs.detox_config }}
+      server_image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: ci/checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: e2e-test-stack/scripts
+
+      # The batch is named as the v2 lanes' are, <dt>-<ios|andr>-<type>, with the type sso. The Detox configuration is
+      # the debug one, for the app entry that places the binary where the lane's template leaves it: see the templates.
+      - name: ci/lane
+        id: lane
+        env:
+          LANE: ${{ inputs.lane }}
+          PARALLELISM: ${{ inputs.parallelism }}
+          ANDROID_RUNNER: ${{ inputs.android_runner }}
+        run: |
+          set -euo pipefail
+          case "$LANE" in
+            detox-ios-sso) batch=dt-ios-sso; detox_config=ios.sim.sso.debug ;;
+            detox-android-sso) batch=dt-andr-sso; detox_config=android.emu.sso.debug ;;
+            *) echo "::error::unknown lane '${LANE}'"; exit 1 ;;
+          esac
+          # At most two digits before the numeric test: a longer number overflows [ -gt ], which then errors, not true.
+          if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]?$ ]] || [ "$PARALLELISM" -lt 3 ] || [ "$PARALLELISM" -gt 32 ]; then
+            echo "::error::parallelism must be a whole number from 3 to 32, as the SSO specs need three servers, got '${PARALLELISM}'"
+            exit 1
+          fi
+          # Fail before create spins up servers: a runner this repository can't claim queues the
+          # worker forever instead of failing, leaving its server idle until the TTL reaper takes it.
+          if [[ "$LANE" == detox-android-sso ]] && [ "$ANDROID_RUNNER" != ubuntu-24.04 ]; then
+            echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores"
+            exit 1
+          fi
+          {
+            echo "batch=${batch}"
+            echo "detox_config=${detox_config}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: ci/resolve-artifact
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINK: ${{ inputs.build_artifact }}
+          LANE: ${{ inputs.lane }}
+        run: |
+          set -euo pipefail
+          pattern="^https://github\.com/${MOBILE_REPOSITORY}/actions/runs/([0-9]+)/artifacts/([0-9]+)/?$"
+          if ! [[ "$LINK" =~ $pattern ]]; then
+            echo "::error::not a ${MOBILE_REPOSITORY} artifact link: ${LINK}"
+            exit 1
+          fi
+          run_id=${BASH_REMATCH[1]}
+          artifact_id=${BASH_REMATCH[2]}
+          if ! info=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/actions/artifacts/${artifact_id}" \
+            --jq '[.name, .expired, .workflow_run.id] | @tsv' 2>&1); then
+            echo "::error::artifact ${artifact_id} of ${MOBILE_REPOSITORY} could not be read: ${info}"
+            exit 1
+          fi
+          IFS=$'\t' read -r name expired artifact_run <<< "$info"
+          # The app kinds are mobile's e2e-test-build.yml targets; the SSO lanes run Detox, so the iOS simulator app and
+          # the Android debug and test APKs.
+          case "$name" in
+            ios-build-simulator-*) app=ios; platform=ios; build_job=build-ios-simulator ;;
+            android-build-files-*) app=android-detox; platform=android; build_job=build-android-apk ;;
+            *) app="" ;;
+          esac
+          if [ -z "$app" ] || [ "$artifact_run" != "$run_id" ]; then
+            echo "::error::artifact ${artifact_id} is ${name} of run ${artifact_run}, not an iOS or Android build of run ${run_id}"
+            exit 1
+          fi
+          case "$LANE" in
+            detox-ios-sso) want=ios; want_name="an ios-build-simulator-*" ;;
+            *) want=android-detox; want_name="an android-build-files-*" ;;
+          esac
+          if [ "$app" != "$want" ]; then
+            echo "::error::${LANE} needs ${want_name} artifact; ${name} is an ${app} build"
+            exit 1
+          fi
+          if [ "$expired" != false ]; then
+            echo "::error::artifact ${name} has expired"
+            exit 1
+          fi
+          # download-artifact finds an artifact by id only among the newest of each name in the run.
+          if ! newest=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}&per_page=100" \
+            --jq '.artifacts[].id' 2>&1); then
+            echo "::error::the artifacts of run ${run_id} of ${MOBILE_REPOSITORY} could not be read: ${newest}"
+            exit 1
+          fi
+          newest=$(sort -n <<< "$newest" | tail -1)
+          if [ "$newest" != "$artifact_id" ]; then
+            echo "::error::run ${run_id} has a newer ${name} artifact, ${newest}; use https://github.com/${MOBILE_REPOSITORY}/actions/runs/${run_id}/artifacts/${newest}"
+            exit 1
+          fi
+          if ! info=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}" \
+            --jq '[.head_sha, .head_branch, .name, .head_repository.full_name] | @tsv' 2>&1); then
+            echo "::error::run ${run_id} of ${MOBILE_REPOSITORY} could not be read: ${info}"
+            exit 1
+          fi
+          IFS=$'\t' read -r sha branch workflow head_repo <<< "$info"
+          # The app runs in jobs that hold the repository's credentials key: only a build of mattermost-mobile's own
+          # code, never a fork's pull request.
+          if [ "$head_repo" != "$MOBILE_REPOSITORY" ]; then
+            echo "::error::run ${run_id} built code from ${head_repo}, not ${MOBILE_REPOSITORY}; only its own branches are run"
+            exit 1
+          fi
+          # Mobile's E2E workflow builds its MOBILE_VERSION input, which may differ from the run's head; the build job's
+          # checkout step logs the commit it built. The check above holds only when it is the head. mobile's E2E Tests -
+          # App Build calls the build as a reusable workflow, so its job is named "Build / <job>" there.
+          if ! job=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
+            --jq ".jobs[] | select(.name == \"${build_job}\" or (.name | endswith(\" / ${build_job}\"))) | .id" 2>&1); then
+            echo "::error::the jobs of run ${run_id} of ${MOBILE_REPOSITORY} could not be read: ${job}"
+            exit 1
+          fi
+          job=$(head -1 <<< "$job")
+          built=""
+          log="${RUNNER_TEMP}/build-job.log"
+          if [ -n "$job" ] && curl -fsSL --connect-timeout 30 --max-time 300 --retry 3 --retry-delay 10 --retry-connrefused \
+            -o "$log" -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${MOBILE_REPOSITORY}/actions/jobs/${job}/logs"; then
+            built=$(grep -oE ' ref: [0-9a-f]{40}' "$log" | head -1 | awk '{print $2}')
+          fi
+          if [ -z "$built" ]; then
+            echo "::error::the commit run ${run_id}'s ${build_job} job built could not be read from its log"
+            exit 1
+          fi
+          if [ "$built" != "$sha" ]; then
+            echo "::error::run ${run_id} built ${built}, not its head ${sha}; use a run that built its own head"
+            exit 1
+          fi
+          {
+            echo "run_id=${run_id}"
+            echo "repository=${MOBILE_REPOSITORY}"
+            echo "artifact_id=${artifact_id}"
+            echo "sha=${sha}"
+            echo "platform=${platform}"
+            echo "app=${app}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${app} build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Artifact | [\`${name}\`](${LINK}) |"
+            echo "| Run | [${workflow} ${run_id}](https://github.com/${MOBILE_REPOSITORY}/actions/runs/${run_id}) on \`${branch}\` |"
+            echo "| Build commit | [\`${sha:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${sha}) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The tests run from a branch of mattermost-mobile itself: the branches API lists only its own, and a commit
+      # by SHA must be on that branch, as the repository API also serves a fork's commits by SHA.
+      - name: ci/resolve-test-commit
+        id: test-commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.mobile_test_branch }}
+          SHA: ${{ inputs.mobile_test_sha }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$BRANCH" == *..* ]]; then
+            echo "::error::mobile_test_branch must be a branch name, got '${BRANCH}'"
+            exit 1
+          fi
+          if [ -n "$SHA" ] && ! [[ "$SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "::error::mobile_test_sha must be a SHA of 7 to 40 hex characters, or empty, got '${SHA}'"
+            exit 1
+          fi
+          if [ -n "$SHA" ] && [ "${#SHA}" -lt 40 ]; then
+            if ! full=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/commits/${SHA}" --jq .sha 2>&1) \
+              || ! [[ "$full" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::${SHA} is not a commit of ${MOBILE_REPOSITORY}: ${full}"
+              exit 1
+            fi
+            SHA=$full
+          fi
+          if ! head=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/branches/${BRANCH}" --jq .commit.sha 2>&1); then
+            echo "::error::${BRANCH} is not a branch of ${MOBILE_REPOSITORY}: ${head}"
+            exit 1
+          fi
+          if [ -z "$SHA" ]; then
+            SHA=$head
+          elif [ "$SHA" != "$head" ]; then
+            if ! status=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/compare/${SHA}...${head}" --jq .status 2>&1); then
+              echo "::error::${SHA} could not be compared with ${BRANCH}: ${status}"
+              exit 1
+            fi
+            if [ "$status" != ahead ]; then
+              echo "::error::${SHA} is not on ${BRANCH} of ${MOBILE_REPOSITORY} (compare status '${status}')"
+              exit 1
+            fi
+          fi
+          {
+            echo "sha=${SHA}"
+            echo "branch=${BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+          echo "| Test commit | [\`${SHA:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${SHA}) on \`${BRANCH}\` |" >> "$GITHUB_STEP_SUMMARY"
+
+      # The test commit must define the lane's SSO Detox configuration, which only the mobile branches that carry the SSO
+      # specs do, so a commit without it fails here, before any server is created.
+      - name: ci/check-sso-config
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TESTED: ${{ steps.test-commit.outputs.sha }}
+          BRANCH: ${{ steps.test-commit.outputs.branch }}
+          DETOX_CONFIG: ${{ steps.lane.outputs.detox_config }}
+        run: |
+          set -euo pipefail
+          if ! content=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/contents/detox/.detoxrc.json?ref=${TESTED}" \
+            --jq .content 2>&1); then
+            echo "::error::detox/.detoxrc.json of ${TESTED:0:12} on ${BRANCH} could not be read: ${content}"
+            exit 1
+          fi
+          if ! base64 -d <<< "$content" | jq -e --arg c "$DETOX_CONFIG" '.configurations[$c]' > /dev/null; then
+            echo "::error::the test commit ${TESTED:0:12} on ${BRANCH} defines no Detox configuration ${DETOX_CONFIG}; use a mobile branch that has the SSO specs"
+            exit 1
+          fi
+          echo "| Detox configuration | \`${DETOX_CONFIG}\` is defined at the test commit |" >> "$GITHUB_STEP_SUMMARY"
+
+      # The app is built from one commit and the tests run from another, so the two may differ only in the tests, the
+      # workflows and the Markdown docs, none of which the app is built from. The two trees are diffed with git, as the
+      # compare API lists at most 300 files; the fetch takes only the two commits' trees, no history and no file
+      # contents. Without rename detection a renamed file counts both its paths.
+      - name: ci/check-app-files
+        env:
+          BUILT: ${{ steps.artifact.outputs.sha }}
+          TESTED: ${{ steps.test-commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILT" = "$TESTED" ]; then
+            echo "The tests run from the build's commit"
+            exit 0
+          fi
+          repo="${RUNNER_TEMP}/mobile-trees"
+          rm -rf "$repo"
+          git init -q "$repo"
+          fetched=false
+          for attempt in 1 2 3; do
+            if timeout 120 git -C "$repo" fetch -q --depth=1 --filter=blob:none --no-tags \
+              "https://github.com/${MOBILE_REPOSITORY}.git" "$BUILT" "$TESTED"; then
+              fetched=true
+              break
+            fi
+            [ "$attempt" -eq 3 ] || sleep $((attempt * 10))
+          done
+          if [ "$fetched" != true ]; then
+            echo "::error::${BUILT} and ${TESTED} could not be fetched from ${MOBILE_REPOSITORY}"
+            exit 1
+          fi
+          if ! files=$(git -C "$repo" diff --no-renames --name-only "$BUILT" "$TESTED"); then
+            echo "::error::${BUILT} and ${TESTED} of ${MOBILE_REPOSITORY} could not be compared"
+            exit 1
+          fi
+          app=$(grep -vE '^(detox|\.github)/|\.md$' <<< "$files" | tr '\n' ' ' || true)
+          if [ -n "${app// /}" ]; then
+            echo "::error::the build's commit ${BUILT} and the test commit ${TESTED} differ outside detox/, .github/ and Markdown files: ${app}"
+            exit 1
+          fi
+          echo "${BUILT} and ${TESTED} differ only under detox/ and .github/ and in Markdown files"
+
+      # master unless an image is given. The words master, latest and esr resolve here as the toolkit's create action
+      # resolves them (actions/e2e-test-stack/src/core/server-image.ts), so the summary, Test System IO's image tag and
+      # every create name the same image; latest is the release GitHub marks latest.
+      - name: ci/resolve-server-image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ inputs.server_image }}
+        run: |
+          set -euo pipefail
+          case "$IMAGE" in
+            "" | master)
+              IMAGE="mattermostdevelopment/mattermost-enterprise-edition:master"
+              ;;
+            latest)
+              if ! tag=$(e2e-test-stack/scripts/gh-api.sh repos/mattermost/mattermost/releases/latest --jq .tag_name 2>&1); then
+                echo "::error::the latest mattermost/mattermost release could not be read: ${tag}"
+                exit 1
+              fi
+              IMAGE="mattermost/mattermost-enterprise-edition:${tag#v}"
+              ;;
+            esr)
+              # The newest patch of the newest minor any of whose stable releases' notes say "extended support release".
+              if ! rows=$(e2e-test-stack/scripts/gh-api.sh --paginate 'repos/mattermost/mattermost/releases?per_page=100' --jq '
+                .[] | select((.draft or .prerelease) | not)
+                | select((.tag_name // "") | test("^\\s*v?[0-9]+\\.[0-9]+\\.[0-9]+\\s*$"))
+                | "\(.tag_name | gsub("[\\sv]"; "")) \(if (.body // "") | ascii_downcase | contains("extended support release") then 1 else 0 end)"' 2>&1); then
+                echo "::error::the mattermost/mattermost releases could not be read: ${rows}"
+                exit 1
+              fi
+              version=$(awk '{ split($1, p, "."); minor[NR] = p[1] "." p[2]; v[NR] = $1; if ($2 == 1) esr[p[1] "." p[2]] = 1 }
+                END { for (i = 1; i <= NR; i++) if (minor[i] in esr) print v[i] }' <<<"$rows" | sort -V | tail -n 1)
+              if [ -z "$version" ]; then
+                echo "::error::no Extended Support Release among the mattermost/mattermost releases"
+                exit 1
+              fi
+              IMAGE="mattermost/mattermost-enterprise-edition:${version}"
+              ;;
+          esac
+          repos='(mattermost|mattermostdevelopment)/mattermost-enterprise(-fips)?-edition'
+          if ! [[ "$IMAGE" =~ ^((docker\.io|index\.docker\.io)/)?${repos}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::the server image must be a tag of mattermost/ or mattermostdevelopment/ mattermost-enterprise-edition or mattermost-enterprise-fips-edition, e.g. mattermost/mattermost-enterprise-edition:10.11.3"
+            exit 1
+          fi
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "| Server image | \`${IMAGE}\` |" >> "$GITHUB_STEP_SUMMARY"
+
+  # test-public-project: copies the app into this run once, as mobile's build jobs upload it into theirs, so every
+  # worker's download by run id finds it here: the iOS simulator app, or the Android app and test APKs alone (mobile's
+  # artifact holds the whole build directory, over a gigabyte).
+  app:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: ci/download-mobile-build
+        id: download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.artifact_id }}
+          repository: ${{ needs.resolve.outputs.repository }}
+          run-id: ${{ needs.resolve.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/build
+
+      # A re-run can upload a newer artifact of the same name after resolve checked it, which hides the checked one.
+      - name: ci/explain-download-failure
+        if: failure() && steps.download.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.resolve.outputs.run_id }}
+          ARTIFACT_ID: ${{ needs.resolve.outputs.artifact_id }}
+          SOURCE_REPOSITORY: ${{ needs.resolve.outputs.repository }}
+        run: |
+          set -euo pipefail
+          MOBILE_REPOSITORY=$SOURCE_REPOSITORY
+          if ! name=$(gh api "repos/${MOBILE_REPOSITORY}/actions/artifacts/${ARTIFACT_ID}" --jq .name 2>&1); then
+            echo "::error::artifact ${ARTIFACT_ID} could not be read: ${name}"
+            exit 1
+          fi
+          newest=$(gh api --paginate "repos/${MOBILE_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?name=${name}&per_page=100" \
+            --jq '.artifacts[].id' | sort -n | tail -1)
+          if [ -n "$newest" ] && [ "$newest" != "$ARTIFACT_ID" ]; then
+            echo "::error::run ${RUN_ID} uploaded a newer ${name} artifact, ${newest}, after resolve checked ${ARTIFACT_ID}; use https://github.com/${MOBILE_REPOSITORY}/actions/runs/${RUN_ID}/artifacts/${newest}"
+          else
+            echo "::error::artifact ${ARTIFACT_ID} (${name}) of run ${RUN_ID} could not be downloaded"
+          fi
+          exit 1
+
+      - name: ci/check-ios-app
+        if: needs.resolve.outputs.platform == 'ios'
+        working-directory: ${{ runner.temp }}/build
+        run: |
+          set -euo pipefail
+          zip=$(find . -name 'Mattermost-simulator-*.app.zip' | head -1)
+          if [ -z "$zip" ]; then
+            echo "::error::the artifact holds no Mattermost-simulator-*.app.zip"
+            exit 1
+          fi
+          # grep reads the whole listing: -q would stop at the match, and unzip's broken pipe fails the pipeline.
+          if ! unzip -l "$zip" | grep '\.app/Info\.plist$' > /dev/null; then
+            echo "::error::${zip} holds no .app bundle"
+            exit 1
+          fi
+          echo "  $(basename "$zip"): $(du -h "$zip" | cut -f1)"
+
+      - name: ci/upload-ios-app
+        if: needs.resolve.outputs.platform == 'ios'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ios-build-simulator-${{ github.run_id }}
+          path: ${{ runner.temp }}/build/**/Mattermost-simulator-*.app.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      # Mobile's template extracts the artifact into android/app/build and runs these two.
+      - name: ci/check-android-apks
+        if: needs.resolve.outputs.app == 'android-detox'
+        working-directory: ${{ runner.temp }}/build
+        run: |
+          set -euo pipefail
+          for apk in outputs/apk/debug/app-debug.apk outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
+            if [ ! -s "$apk" ]; then
+              echo "::error::the artifact holds no ${apk}"
+              find . -name '*.apk' | head -20
+              exit 1
+            fi
+            echo "  ${apk}: $(du -h "$apk" | cut -f1)"
+          done
+
+      # Laid out as mobile's artifact (outputs/apk/... from its root), so the template's download step, which extracts
+      # it into android/app/build, works unchanged.
+      - name: ci/stage-android-apks
+        if: needs.resolve.outputs.app == 'android-detox'
+        run: |
+          set -euo pipefail
+          stage="${RUNNER_TEMP}/apks"
+          for apk in outputs/apk/debug/app-debug.apk outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
+            mkdir -p "${stage}/$(dirname "$apk")"
+            cp "${RUNNER_TEMP}/build/${apk}" "${stage}/${apk}"
+          done
+
+      - name: ci/upload-android-apks
+        if: needs.resolve.outputs.app == 'android-detox'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: android-build-files-${{ github.run_id }}
+          path: ${{ runner.temp }}/apks/
+          if-no-files-found: error
+          retention-days: 14
+
+  # As the SSO lane of mobile's detox-ios: the iPhone simulator, and the SSO Detox configuration.
+  lane-ios:
+    name: Detox SSO iOS
+    needs: [resolve, app]
+    if: needs.resolve.outputs.platform == 'ios'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-mobile-sso-ios.yml
+    with:
+      lane: ${{ inputs.lane }}
+      status_context: e2e-test/detox-ios-sso-iphone-17-pro
+      commit_sha: ${{ needs.resolve.outputs.test_sha }}
+      branch: ${{ needs.resolve.outputs.test_branch }}
+      tsio_name: mobile-sso-detox-ios
+      specs: ${{ inputs.specs }}
+      artifact_run_id: ${{ github.run_id }}
+      ios_device_name: "iPhone 17 Pro"
+      ios_device_os_name: "iOS 26.5"
+      parallelism: ${{ inputs.parallelism }}
+      detox_config: ${{ needs.resolve.outputs.detox_config }}
+      e2e_test_stack_account: ${{ inputs.account }}
+      e2e_test_stack_channel: ${{ inputs.channel }}
+      e2e_test_stack_server_image: ${{ needs.resolve.outputs.server_image }}
+      e2e_test_stack_batch: ${{ needs.resolve.outputs.batch }}
+    secrets:
+      E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
+
+  # As the SSO lane of mobile's detox-android.
+  lane-android:
+    name: Detox SSO Android
+    needs: [resolve, app]
+    if: needs.resolve.outputs.platform == 'android'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-mobile-sso-android.yml
+    with:
+      lane: ${{ inputs.lane }}
+      status_context: e2e-test/detox-android-sso-pixel-8-api-35
+      commit_sha: ${{ needs.resolve.outputs.test_sha }}
+      branch: ${{ needs.resolve.outputs.test_branch }}
+      tsio_name: mobile-sso-detox-android
+      specs: ${{ inputs.specs }}
+      runner: ${{ inputs.android_runner }}
+      artifact_run_id: ${{ github.run_id }}
+      parallelism: ${{ inputs.parallelism }}
+      detox_config: ${{ needs.resolve.outputs.detox_config }}
+      e2e_test_stack_account: ${{ inputs.account }}
+      e2e_test_stack_channel: ${{ inputs.channel }}
+      e2e_test_stack_server_image: ${{ needs.resolve.outputs.server_image }}
+      e2e_test_stack_batch: ${{ needs.resolve.outputs.batch }}
+    secrets:
+      E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
+
+  # As mobile's results and destroy, for one lane: the lane failed or timed out, so collect every server's logs and
+  # keep the batch until its TTL, for a "Re-run failed jobs" of workers that failed before every test was reported. A lane
+  # that failed before create leaves no batch, and the logs step finds no server.
+  logs:
+    needs: [resolve, lane-ios, lane-android]
+    if: >-
+      always() && !cancelled() && needs.resolve.result == 'success'
+      && (needs.lane-ios.result == 'failure' || needs.lane-android.result == 'failure'
+      || needs.lane-ios.result == 'cancelled' || needs.lane-android.result == 'cancelled')
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-destroy.yml
+    with:
+      batch: ${{ needs.resolve.outputs.batch }}
+      account: ${{ inputs.account }}
+      channel: ${{ inputs.channel }}
+      logs_only: true
+    secrets:
+      E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
+
+  # As mobile's destroy and cancel: the lane passed, or the run was cancelled (also during create, once its response is
+  # uploaded): collect the logs of any server up, and destroy every attempt's batch.
+  destroy:
+    needs: [resolve, lane-ios, lane-android]
+    if: >-
+      always() && needs.resolve.result == 'success'
+      && (cancelled() || needs.lane-ios.result == 'success' || needs.lane-android.result == 'success')
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/e2e-test-stack-destroy.yml
+    with:
+      batch: ${{ needs.resolve.outputs.batch }}
+      account: ${{ inputs.account }}
+      channel: ${{ inputs.channel }}
+    secrets:
+      E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
