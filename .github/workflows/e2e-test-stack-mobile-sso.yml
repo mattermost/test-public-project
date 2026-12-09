@@ -9,8 +9,11 @@ run-name: "Mobile E2E SSO (${{ inputs.lane }}) · ${{ inputs.mobile_test_branch 
 # (ios.sim.sso.debug, android.emu.sso.debug) run only those specs.
 #
 # The app is not built here: the run takes the build a mobile E2E run uploaded, by its artifact link
-# (ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso). A mattermost-mobile run must
-# have built its own head, so a build dispatched from main for another commit is refused. For detox-ios-sso the build
+# (ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso); this workflow only runs
+# tests and never builds. A mattermost-mobile run is accepted when it built its own head, or when it is a successful
+# E2E Tests - App Build run dispatched from main or a release branch for a pull request commit (the usual case): its
+# e2e-build-manifest artifact must name the artifact, target and commit, the build must not be a fork's, and the commit
+# must be on main or the head of an open or merged pull request of mattermost-mobile itself. For detox-ios-sso the build
 # can instead come from a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, given with build_sha
 # (the mattermost-mobile commit it built), as e2e-test-stack-mobile-v2.yml takes it; no such route exists for Android,
 # as in v2. The tests run from
@@ -39,7 +42,7 @@ on:
         type: choice
         options: ["detox-ios-sso", "detox-android-sso"]
       build_artifact:
-        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>; or, for detox-ios-sso, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
+        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios-sso, android-build-files-* for detox-android-sso, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>, of a run that built its own head or of an E2E Tests - App Build run for a same-repository pull request commit; or, for detox-ios-sso, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
         required: true
         type: string
       build_sha:
@@ -300,9 +303,102 @@ jobs:
             echo "::error::the commit run ${run_id}'s ${build_job} job built could not be read from its log"
             exit 1
           fi
+          # E2E Tests - App Build, dispatched from main (or a release branch) for a commit that is not that ref's head,
+          # builds the commit it is given, so its run's head is the ref's head and never the built commit. Such a run
+          # is accepted only when everything below holds; what an attacker could shape is never the evidence, so the
+          # run's title is not read. The evidence is GitHub's record of the run (its workflow file, event, branch,
+          # head repository and conclusion), the e2e-build-manifest artifact that the run's own finalize job writes
+          # from the workflow's trusted inputs (it runs main's code, never the built commit's, and replaces any
+          # artifact of that name), and the pull request and branch records of mattermost-mobile.
+          # Prints why not and returns 1, or returns 0.
+          pr_build_problem() {
+            local info path event conclusion run_branch mname ids mid zip manifest members pr_number status prs
+            if ! info=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}" \
+              --jq '[.path, .event, .conclusion, .head_branch] | @tsv' 2>&1); then
+              echo "run ${run_id} could not be read again: ${info}"
+              return 1
+            fi
+            IFS=$'\t' read -r path event conclusion run_branch <<< "$info"
+            path=${path%%@*}
+            if [ "$path" != .github/workflows/e2e-test-app-build.yml ] || [ "$event" != workflow_dispatch ] || [ "$conclusion" != success ]; then
+              echo "the run is ${path} (${event}, ${conclusion}), not a successful workflow_dispatch run of .github/workflows/e2e-test-app-build.yml"
+              return 1
+            fi
+            # The workflow itself accepts only these refs for its cache; so do the lanes.
+            if ! [[ "$run_branch" =~ ^(main|release-[0-9]+\.[0-9]+)$ ]]; then
+              echo "the run is of branch '${run_branch}', not main or a release-X.Y branch"
+              return 1
+            fi
+            mname="e2e-build-manifest-${app}-${run_id}"
+            if ! ids=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${mname}&per_page=100" \
+              --jq '.artifacts[] | select(.expired == false) | .id' 2>&1); then
+              echo "the artifacts of run ${run_id} could not be read: ${ids}"
+              return 1
+            fi
+            mid=$(sort -n <<< "$ids" | tail -1)
+            if ! [[ "$mid" =~ ^[0-9]+$ ]]; then
+              echo "the run has no live ${mname} artifact"
+              return 1
+            fi
+            zip="${RUNNER_TEMP}/build-manifest.zip"
+            manifest="${RUNNER_TEMP}/build-manifest.json"
+            if ! curl -fsSL --connect-timeout 30 --max-time 120 --max-filesize 1048576 --retry 3 --retry-delay 10 --retry-connrefused \
+              -o "$zip" -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/${MOBILE_REPOSITORY}/actions/artifacts/${mid}/zip"; then
+              echo "the ${mname} artifact could not be downloaded"
+              return 1
+            fi
+            members=$(unzip -Z1 "$zip" 2>/dev/null || true)
+            if [ "$members" != e2e-build-manifest.json ] || ! unzip -p "$zip" e2e-build-manifest.json | head -c 1048576 > "$manifest"; then
+              echo "the ${mname} artifact is not exactly one e2e-build-manifest.json"
+              return 1
+            fi
+            # The build's record: written by finalize for this run, this target and this artifact, of a build that
+            # ran in the run itself (not restored from the cache), of the commit the build job's log names, and not a
+            # fork's pull request.
+            if ! jq -e --arg repo "$MOBILE_REPOSITORY" --arg run "$run_id" --arg target "$app" --arg artifact "$name" --arg sha "$built" '
+              .schema == 1 and .repository == $repo
+              and .workflow == ($repo + "/.github/workflows/e2e-test-app-build.yml")
+              and (.run_id | tostring) == $run and .target == $target and .artifact == $artifact
+              and .commit_sha == $sha and .fork == false and .result == "success" and .mode == "dispatch"
+              and (.ref | type == "string" and test("^(main|release-[0-9]+\\.[0-9]+)$"))
+              and (.pr_number == null or (.pr_number | type == "number"))' "$manifest" > /dev/null; then
+              echo "the build manifest does not describe a successful, non-fork ${app} build of ${built:0:12} by this run"
+              return 1
+            fi
+            pr_number=$(jq -r '.pr_number // empty' "$manifest")
+            # The built commit is on main, or is the head of a pull request of mattermost-mobile itself (not a fork's)
+            # that is open or merged.
+            status=$(e2e-test-stack/scripts/gh-api.sh "repos/${MOBILE_REPOSITORY}/compare/${built}...main" --jq .status 2>/dev/null || true)
+            if [ "$status" = ahead ] || [ "$status" = identical ]; then
+              return 0
+            fi
+            if ! prs=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${MOBILE_REPOSITORY}/commits/${built}/pulls?per_page=100" \
+              --jq ".[] | select(.head.sha == \"${built}\" and .head.repo.full_name == \"${MOBILE_REPOSITORY}\" and (.state == \"open\" or .merged_at != null)) | .number" 2>&1); then
+              echo "the pull requests of ${built:0:12} could not be read: ${prs}"
+              return 1
+            fi
+            if [ -z "$prs" ]; then
+              echo "${built:0:12} is not on main and is not the head of an open or merged pull request of ${MOBILE_REPOSITORY} (a fork's does not count)"
+              return 1
+            fi
+            if [ -n "$pr_number" ] && ! grep -qx "$pr_number" <<< "$prs"; then
+              echo "the build manifest names pull request ${pr_number}, which is not an open or merged pull request of ${MOBILE_REPOSITORY} with head ${built:0:12}"
+              return 1
+            fi
+            return 0
+          }
+          route="run head"
+          PR_NUMBER=""
           if [ "$built" != "$sha" ]; then
-            echo "::error::run ${run_id} built ${built}, not its head ${sha}; use a run that built its own head"
-            exit 1
+            if ! problem=$(pr_build_problem); then
+              echo "::error::run ${run_id} built ${built}, not its head ${sha}, and is not an accepted pull request build (${problem}); use a run that built its own head"
+              exit 1
+            fi
+            # The call above runs in a subshell and only checks; read the manifest's pull request number again.
+            PR_NUMBER=$(jq -r '.pr_number // empty' "${RUNNER_TEMP}/build-manifest.json")
+            route="pull request build"
+            sha=$built
           fi
           {
             echo "run_id=${run_id}"
@@ -319,7 +415,7 @@ jobs:
             echo "|---|---|"
             echo "| Artifact | [\`${name}\`](${LINK}) |"
             echo "| Run | [${workflow} ${run_id}](https://github.com/${MOBILE_REPOSITORY}/actions/runs/${run_id}) on \`${branch}\` |"
-            echo "| Build commit | [\`${sha:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${sha}) |"
+            echo "| Build commit | [\`${sha:0:12}\`](https://github.com/${MOBILE_REPOSITORY}/commit/${sha}) (${route}${PR_NUMBER:+, pull request #${PR_NUMBER}}) |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The tests run from a branch of mattermost-mobile itself: the branches API lists only its own, and a commit
