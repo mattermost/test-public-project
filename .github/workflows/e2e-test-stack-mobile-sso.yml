@@ -125,7 +125,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: e2e-test-stack/scripts
 
-      # The batch is named as the v2 lanes' are, <dt>-<ios|andr>-<type>, with the type sso. The Detox configuration is
+      # The batch is named sso-<ios|and>: the instance key it ends up in is limited to 44 characters (see below). The Detox configuration is
       # the debug one, for the app entry that places the binary where the lane's template leaves it: see the templates.
       - name: ci/lane
         id: lane
@@ -136,8 +136,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$LANE" in
-            detox-ios-sso) batch=dt-ios-sso; detox_config=ios.sim.sso.debug ;;
-            detox-android-sso) batch=dt-andr-sso; detox_config=android.emu.sso.debug ;;
+            detox-ios-sso) batch=sso-ios; detox_config=ios.sim.sso.debug ;;
+            detox-android-sso) batch=sso-and; detox_config=android.emu.sso.debug ;;
             *) echo "::error::unknown lane '${LANE}'"; exit 1 ;;
           esac
           # At most two digits before the numeric test: a longer number overflows [ -gt ], which then errors, not true.
@@ -149,6 +149,15 @@ jobs:
           # worker forever instead of failing, leaving its server idle until the TTL reaper takes it.
           if [[ "$LANE" == detox-android-sso ]] && [ "$ANDROID_RUNNER" != ubuntu-24.04 ]; then
             echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores"
+            exit 1
+          fi
+          # create names the instance <caller-key>-<run id>-<batch>-<run attempt>, which the control plane accepts at
+          # most 44 characters long (the toolkit's create action refuses it otherwise, after resolve and the app job
+          # have run), so check it here with this run's own id and attempt. test-public-project is this repository's
+          # caller key.
+          key="test-public-project-${GITHUB_RUN_ID}-${batch}-${GITHUB_RUN_ATTEMPT}"
+          if [ "${#key}" -gt 44 ]; then
+            echo "::error::the instance key ${key}, <caller-key>-<run id>-<batch>-<run attempt>, is ${#key} characters; the control plane takes at most 44. Shorten the batch name ${batch}"
             exit 1
           fi
           {

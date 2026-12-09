@@ -12,7 +12,7 @@ description: >-
 
 inputs:
   batch:
-    description: The batch create named, e.g. dt-ios-sso
+    description: The batch create named, e.g. sso-ios
     required: true
   shard:
     description: The worker's 1-based run id; its own server is index shard - 1
