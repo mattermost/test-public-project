@@ -439,7 +439,7 @@ jobs:
       # test-public-project: production Test System IO, never mobile's staging switch.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -739,7 +739,7 @@ jobs:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
           MAESTRO_HOOK_PLATFORM: ios
           MAESTRO_HOOK_DEVICE: ${{ env.SIMULATOR_ID }}
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -1207,7 +1207,7 @@ jobs:
           MAESTRO_DRIVER_STARTUP_TIMEOUT: "180000"
           MAESTRO_HOOK_PLATFORM: android
           MAESTRO_HOOK_DEVICE: ""
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: maestro
           use-staging: "false"
@@ -1347,7 +1347,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: maestro
           use-staging: "false"

@@ -299,7 +299,7 @@ jobs:
       # specs in place of the Detox configuration's list.
       - name: ci/dispatch-begin
         id: begin
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-begin@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: detox
           use-staging: "false"
@@ -530,7 +530,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin.
       - name: ci/dispatch-run
         timeout-minutes: 150
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-dispatch-run@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: detox
           use-staging: "false"
@@ -565,7 +565,7 @@ jobs:
       # test-public-project: production Test System IO, as in begin; no pull request.
       - name: ci/run-summary
         id: summary
-        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@main # main, as mobile
+        uses: mattermost/mattermost-test-system-io/.github/actions/test-system-io-summary@af39d73b5a9b54a65f2d7d4f17fd81ebd704932b # main, as mobile
         with:
           framework: detox
           use-staging: "false"
