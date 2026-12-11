@@ -81,11 +81,11 @@ on:
       ios_device_name:
         description: "Simulator name"
         type: string
-        default: "iPhone 17 Pro"
+        default: "iPhone 18 Pro"
       ios_device_os_name:
         description: "Simulator OS version"
         type: string
-        default: "iOS 26.5"
+        default: "iOS 27.2"
       batch_size:
         description: "Specs per Test System IO lease. One lease is one Detox invocation on the worker's simulator (one worker, so its specs run in order), so a larger batch pays Detox, Jest and global setup once per lease."
         type: string
@@ -328,9 +328,9 @@ jobs:
       !cancelled() &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    # macos-26 ships the iOS 26.x runtimes and a ready simulator for each, and it is what the v2 Maestro lane runs on. The app is a
+    # xcode-27 ships the iOS 27.x runtimes and a ready simulator for each, and it is what the v2 Maestro lane runs on. The app is a
     # Release build with its bundle embedded, so the old macos-15 pin for Metro timing does not apply.
-    runs-on: macos-26
+    runs-on: xcode-27
     # Setup and simulator boot (up to ~16 min), dispatch-run (150), and margin; the 4h batch TTL
     # still leaves time for the macOS runner queue.
     timeout-minutes: 210
@@ -343,6 +343,11 @@ jobs:
       matrix:
         worker: ${{ fromJSON(needs.prepare.outputs.workers) }}
     steps:
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          xcodebuild -version
+
       - name: Checkout Repository
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -377,7 +382,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-v1
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-brew-applesimutils-
 
-      # applesimutils is the one tool Detox needs that the macos-26 image does not have.
+      # applesimutils is the one tool Detox needs that the xcode-27 image does not have.
       - name: Install Homebrew Dependencies
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -443,7 +448,7 @@ jobs:
             echo "WEBHOOK_SIDECAR=e2e-test-stack"
           } >> "$GITHUB_ENV"
 
-      # The macos-26 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device,
+      # The xcode-27 image already has the iPhone and iPad simulators of each iOS runtime, so this finds the device,
       # restricts Password AutoFill while it is shut down, boots it, installs the app and pre-warms it. Maestro's lanes
       # run the same script.
       - name: Prepare iOS Simulator
