@@ -641,8 +641,8 @@ jobs:
       tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
       artifact_run_id: ${{ github.run_id }}
-      ios_device_name: ${{ inputs.lane == 'detox-ipad' && 'iPad Pro 13-inch (M5)' || 'iPhone 17 Pro' }}
-      ios_device_os_name: "iOS 26.5"
+      ios_device_name: ${{ inputs.lane == 'detox-ipad' && 'iPad Pro 13-inch (M5)' || 'iPhone 18 Pro' }}
+      ios_device_os_name: "iOS 27.2"
       parallelism: ${{ inputs.parallelism }}
       detox_config: ${{ inputs.lane == 'detox-ipad' && 'ios.ipad.debug' || 'ios.sim.debug' }}
       batch_size: ${{ inputs.batch_size != '' && inputs.batch_size || (inputs.lane == 'detox-ipad' && '1' || '3') }}
@@ -701,8 +701,8 @@ jobs:
       specs: ${{ inputs.specs }}
       runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
-      ios_device_name: "iPhone 17 Pro"
-      ios_device_os_name: "iOS 26.2"
+      ios_device_name: "iPhone 18 Pro"
+      ios_device_os_name: "iOS 27.2"
       android_avd_name: detox_pixel_8
       android_api_level: "35"
       parallelism: ${{ inputs.parallelism }}
