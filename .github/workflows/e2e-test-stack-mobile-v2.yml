@@ -62,11 +62,21 @@ on:
         required: false
         type: string
         default: ""
+      spec_count:
+        description: "Detox iOS lanes, without specs: queue only this many specs, picked from spec_seed as mobile's pull request runs do; empty runs the lane's whole list"
+        required: false
+        type: string
+        default: "20"
+      spec_seed:
+        description: "The positive integer spec_count picks from: the same seed picks the same specs"
+        required: false
+        type: string
+        default: "1"
       parallelism:
         description: "Test System IO workers, 1 to 32, each on its own server"
         required: false
         type: string
-        default: "4"
+        default: "5"
       account:
         description: "AWS account whose control plane runs the batch"
         required: false
@@ -86,6 +96,22 @@ on:
         default: ""
       batch_size:
         description: "detox-ios and detox-ipad: specs per Test System IO lease; empty is 3 for detox-ios and 1 for detox-ipad, which has four specs"
+        required: false
+        type: string
+        default: ""
+      ios_runner:
+        description: "iOS lanes: the runner, xcode-27 (iOS 27), macos-26 (iOS 26) or macos-15 (iOS 18 and 26.0-26.2), whichever ships the simulator runtime under test"
+        required: false
+        type: choice
+        options: ["xcode-27", "macos-26", "macos-15"]
+        default: "xcode-27"
+      ios_device_name:
+        description: "iOS lanes: the simulator, empty for detox/.detoxrc.json of the commit"
+        required: false
+        type: string
+        default: ""
+      ios_device_os_name:
+        description: "iOS lanes: the iOS version, e.g. iOS 26.5, empty for detox/.detoxrc.json of the commit"
         required: false
         type: string
         default: ""
@@ -640,9 +666,12 @@ jobs:
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
+      spec_count: ${{ inputs.spec_count }}
+      spec_seed: ${{ inputs.spec_seed }}
       artifact_run_id: ${{ github.run_id }}
-      ios_device_name: ${{ inputs.lane == 'detox-ipad' && 'iPad Pro 13-inch (M5)' || 'iPhone 18 Pro' }}
-      ios_device_os_name: "iOS 27.2"
+      ios_runner: ${{ inputs.ios_runner }}
+      ios_device_name: ${{ inputs.ios_device_name }}
+      ios_device_os_name: ${{ inputs.ios_device_os_name }}
       parallelism: ${{ inputs.parallelism }}
       detox_config: ${{ inputs.lane == 'detox-ipad' && 'ios.ipad.debug' || 'ios.sim.debug' }}
       batch_size: ${{ inputs.batch_size != '' && inputs.batch_size || (inputs.lane == 'detox-ipad' && '1' || '3') }}
@@ -701,8 +730,9 @@ jobs:
       specs: ${{ inputs.specs }}
       runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
-      ios_device_name: "iPhone 18 Pro"
-      ios_device_os_name: "iOS 27.2"
+      ios_runner: ${{ inputs.ios_runner }}
+      ios_device_name: ${{ inputs.ios_device_name }}
+      ios_device_os_name: ${{ inputs.ios_device_os_name }}
       android_avd_name: detox_pixel_8
       android_api_level: "35"
       parallelism: ${{ inputs.parallelism }}
