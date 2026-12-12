@@ -39,7 +39,7 @@ on:
         type: string
         required: true
       branch:
-        description: "test-public-project: the mattermost-mobile branch of commit_sha, for the report"
+        description: "test-public-project: the mattermost-mobile branch of commit_sha; the report is filed under this workflow's own branch"
         type: string
         required: true
       tsio_name:
@@ -208,7 +208,7 @@ jobs:
           DETOX_CONFIG: ${{ inputs.detox_config }}
           PARALLELISM: ${{ inputs.parallelism }}
           COMMIT_SHA: ${{ inputs.commit_sha }}
-          BRANCH: ${{ inputs.branch }}
+          IOS_OS: ${{ steps.ios-target.outputs.os }}
           TSIO_NAME: ${{ inputs.tsio_name }}
         run: |
           set -euo pipefail
@@ -235,14 +235,18 @@ jobs:
             exit 1
           fi
 
-          branch="$BRANCH"
+          # test-public-project: the report is filed under this workflow's own branch, whose code runs the lane. The
+          # mattermost-mobile commit under test is the identity's commit_sha, so the report still names what was tested.
+          branch="$GITHUB_REF_NAME"
+          # The iOS version is part of the report name, e.g. mobile-v2-detox-ios-27.2, so each OS has its own history.
+          tsio_name="${TSIO_NAME}-${IOS_OS#iOS }"
 
           identity=$(jq -nc \
             --arg repo "$GITHUB_REPOSITORY" \
             --arg sha "$COMMIT_SHA" \
             --arg run_id "$GITHUB_RUN_ID" \
             --arg attempt "$GITHUB_RUN_ATTEMPT" \
-            --arg name "$TSIO_NAME" \
+            --arg name "$tsio_name" \
             --arg branch "$branch" \
             '{repository:$repo, commit_sha:$sha, gh_run_id:$run_id, gh_run_attempt:$attempt, name:$name, branch:$branch}')
           if [[ "$DETOX_CONFIG" == ios.ipad.* ]]; then
@@ -256,6 +260,7 @@ jobs:
           fi
           {
             echo "branch=${branch}"
+            echo "tsio-name=${tsio_name}"
             echo "identity=${identity}"
             echo "workers=$(jq -nc --argjson n "$PARALLELISM" '[range(1; $n + 1)]')"
             echo "stack-count=${count}"
