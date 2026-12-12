@@ -121,6 +121,9 @@ on:
       report-url:
         description: "Test System IO report for this lane"
         value: ${{ jobs.summary.outputs.report-url || jobs.begin.outputs.report-url }}
+      device:
+        description: "The iOS simulator and version the lane ran on, from the commit's detox/.detoxrc.json unless an input named them; empty for Android"
+        value: ${{ jobs.prepare.outputs.ios-device }}
     secrets:
       E2E_TEST_STACK_CREDENTIALS_KEY:
         required: true
@@ -161,7 +164,21 @@ jobs:
       workers: ${{ steps.plan.outputs.workers }}
       # test-public-project: begin's maestro-flow-path, space-separated paths relative to detox/maestro.
       flow-path: ${{ steps.flows.outputs.flow-path }}
+      ios-device-name: ${{ steps.ios-target.outputs.name }}
+      ios-device-os: ${{ steps.ios-target.outputs.os }}
+      ios-device: ${{ steps.ios-target.outputs.label }}
     steps:
+      # runs-on takes ios_runner only from a fixed map (see the iOS job); name a bad value here, before anything is queued.
+      - name: ci/check-runner
+        if: inputs.platform == 'ios'
+        env:
+          IOS_RUNNER: ${{ inputs.ios_runner }}
+        run: |
+          case "$IOS_RUNNER" in
+            xcode-27 | macos-26 | macos-15) ;;
+            *) echo "::error::ios_runner must be xcode-27, macos-26 or macos-15, got '${IOS_RUNNER}'"; exit 1 ;;
+          esac
+
       - name: ci/check-inputs
         env:
           LANE: ${{ inputs.lane }}
@@ -199,8 +216,42 @@ jobs:
           # test-public-project: mattermost-mobile, not this repository.
           repository: ${{ env.MOBILE_REPOSITORY }}
           ref: ${{ inputs.commit_sha }}
-          sparse-checkout: detox/maestro
+          sparse-checkout: |
+            /detox/maestro/
+            /detox/.detoxrc.json
+          sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      # The simulator is the commit's detox/.detoxrc.json (ios.simulator) unless an input names one. The values reach labels, an
+      # Xcode lookup and a simulator lookup, so they must look like a device and an OS.
+      - name: ci/ios-target
+        id: ios-target
+        if: inputs.platform == 'ios'
+        env:
+          INPUT_NAME: ${{ inputs.ios_device_name }}
+          INPUT_OS: ${{ inputs.ios_device_os_name }}
+        run: |
+          set -euo pipefail
+          name="$INPUT_NAME"
+          os="$INPUT_OS"
+          if [ -z "$name" ]; then
+            name=$(jq -er '.devices["ios.simulator"].device.type' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no iOS device; pass ios_device_name"; exit 1; }
+          fi
+          if [ -z "$os" ]; then
+            os=$(jq -er '.devices["ios.simulator"].device.os' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no os for its iOS device; pass ios_device_os_name, or merge main into the commit"; exit 1; }
+          fi
+          if ! [[ "$name" =~ ^[A-Za-z0-9\ ()-]{1,64}$ ]] || ! [[ "$os" =~ ^iOS\ [0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::the iOS target '${name}', '${os}' is not a device name and an iOS version"
+            exit 1
+          fi
+          {
+            echo "name=${name}"
+            echo "os=${os}"
+            echo "label=${name}, ${os}"
+          } >> "$GITHUB_OUTPUT"
+          echo "iOS target: ${name}, ${os}"
 
       # test-public-project: this run's commit, for maestro-select-flows.mjs.
       - name: ci/e2e-test-stack-scripts
@@ -473,12 +524,18 @@ jobs:
       !cancelled() && inputs.platform == 'ios' &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    runs-on: ${{ inputs.ios_runner }}
+    # The runner is one of the last three macOS images GitHub offers (macos-15, macos-26 and xcode-27, which has Xcode 27),
+    # picked from this fixed map and never passed through: any other ios_runner leaves runs-on empty and the job fails
+    # to start, instead of queuing on a label that matches some other runner. prepare checks the same three names.
+    runs-on: ${{ fromJSON('{"xcode-27":"xcode-27","macos-26":"macos-26","macos-15":"macos-15"}')[inputs.ios_runner] }}
     timeout-minutes: 150
     permissions:
       contents: read
       actions: read
       id-token: write
+    env:
+      E2E_IOS_DEVICE_NAME: ${{ needs.prepare.outputs.ios-device-name }}
+      E2E_IOS_DEVICE_OS_VERSION: ${{ needs.prepare.outputs.ios-device-os }}
     strategy:
       fail-fast: false
       matrix:
@@ -492,26 +549,6 @@ jobs:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
 
-      # The target is detox/.detoxrc.json of the commit (ios.ipad for the iPad lane, else ios.simulator) unless the run names one.
-      - name: Resolve iOS target
-        env:
-          DETOX_RC_KEY: ios.simulator
-        run: |
-          set -euo pipefail
-          name="${E2E_IOS_DEVICE_NAME:-}"
-          os="${E2E_IOS_DEVICE_OS_VERSION:-}"
-          if [ -z "$name" ]; then
-            name=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.type' detox/.detoxrc.json) \
-              || { echo "::error::detox/.detoxrc.json of this commit has no ${DETOX_RC_KEY} device; pass ios_device_name"; exit 1; }
-          fi
-          if [ -z "$os" ]; then
-            os=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.os' detox/.detoxrc.json) \
-              || { echo "::error::detox/.detoxrc.json of this commit has no os for ${DETOX_RC_KEY}; pass ios_device_os_name, or merge main into the commit"; exit 1; }
-          fi
-          echo "E2E_IOS_DEVICE_NAME=${name}" >> "$GITHUB_ENV"
-          echo "E2E_IOS_DEVICE_OS_VERSION=${os}" >> "$GITHUB_ENV"
-          echo "iOS target: ${name}, ${os}"
-
       # The Xcode that ships the simulator runtime under test: the image's default is not always it.
       - name: Select Xcode
         run: |
@@ -520,6 +557,17 @@ jobs:
             exit 1
           fi
           bash detox/scripts/select_xcode.sh "$E2E_IOS_DEVICE_OS_VERSION"
+
+      # What this run tested on, for the run's summary: a failure on another runner image or Xcode is read against it.
+      - name: ci/test-environment
+        run: |
+          {
+            echo "### iOS test environment"
+            echo "- runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+            echo "- target: ${E2E_IOS_DEVICE_NAME:-?}, ${E2E_IOS_DEVICE_OS_VERSION:-?}"
+            echo "- $(xcodebuild -version | tr '\n' ' ')"
+            echo "- runtime: $(xcrun simctl list runtimes | grep -F "${E2E_IOS_DEVICE_OS_VERSION:-?}" | head -1 || true)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # This run's commit, not the commit under test, as in the Detox v2 templates.
       # test-public-project: with e2e-test-stack/scripts, for dispatch-run's per-flow hook.

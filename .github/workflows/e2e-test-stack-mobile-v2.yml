@@ -92,7 +92,8 @@ on:
       ios_runner:
         description: "iOS lanes: the runner, xcode-27 (iOS 27), macos-26 (iOS 26) or macos-15 (iOS 18 and 26.0-26.2), whichever ships the simulator runtime under test"
         required: false
-        type: string
+        type: choice
+        options: ["xcode-27", "macos-26", "macos-15"]
         default: "xcode-27"
       ios_device_name:
         description: "iOS lanes: the simulator, empty for detox/.detoxrc.json of the commit"
