@@ -4,7 +4,9 @@ name: E2E test stack Keycloak
 description: >-
   Gives a Detox worker its own server's Keycloak, for the SSO specs. Opens the worker's server (index shard - 1) of
   this run's batch with the toolkit's open action, which returns the server's Keycloak facts and credentials, and
-  writes the KEYCLOAK_* variables the mattermost-mobile SSO helpers read to GITHUB_ENV. Uploads the realm's SAML
+  writes the KEYCLOAK_*, INBUCKET_* and LDAP_* variables the mattermost-mobile SSO helpers read to GITHUB_ENV. Checks
+  that the server is as the SSO specs need it (licensed for SAML and LDAP, mail and LDAP tunnel reachable with the
+  stack's token, OpenLDAP facts present) and fails the job when it is not. Uploads the realm's SAML
   signing certificate to the worker's server, which is where SamlSettings.IdpCertificateFile points. The stack gives no
   Keycloak end user's password, so it creates one in the realm, with the Keycloak admin API, and exports that user.
   Run it after e2e-test-stack-mobile-sites, which sets SITE_1_URL, ADMIN_USERNAME and ADMIN_PASSWORD, in a job with
@@ -117,10 +119,13 @@ runs:
         echo "::add-mask::${kc_token}"
         printf 'Authorization: Bearer %s\n' "$kc_token" > "${work}/kc.auth"
         users="${url}/admin/realms/${realm}/users"
-        jq -n --arg u "$user_name" '{username: $u, email: "mobile-sso-user@sample.com", firstName: "Mobile", lastName: "Sso", enabled: true, emailVerified: true}' \
+        user_email="${user_name}-${index}@sample.com"
+        jq -n --arg u "$user_name" --arg e "$user_email" '{username: $u, email: $e, firstName: "Mobile", lastName: "Sso", enabled: true, emailVerified: true}' \
           | curl -sS --max-time 60 -o /dev/null -w '%{http_code}' -H "@${work}/kc.auth" \
             -H 'Content-Type: application/json' --data @- "$users" > "${work}/create.status"
         status=$(cat "${work}/create.status")
+        # The email is unique per shard, so a 409 means this username already exists (a re-run), not that another
+        # user holds the email.
         if [ "$status" != 201 ] && [ "$status" != 409 ]; then
           echo "::error::creating the Keycloak user returned HTTP ${status}"
           exit 1
@@ -135,6 +140,71 @@ runs:
             -H 'Content-Type: application/json' --data @- "${users}/${user_id}/reset-password"
         echo "Keycloak user ready on server ${index}"
 
+        # The stack's mail (Inbucket) and LDAP tunnel, which the SSO specs need: a spec that finds them missing
+        # skips, so a server without them is refused here instead of reported as passing.
+        # The hostnames are the stack's own: the server is <instance>.<zone>, its mail is mail-<instance>.<zone>
+        # and its OpenLDAP tunnel is ldap-<instance>.<zone>. A control plane that returns them is believed first.
+        site_host=$(jq -r '.site_url // ""' <<< "$instance" | sed -E 's#^[a-z]+://##; s#[/:].*$##')
+        mail_host=$(jq -r '.mail_host // ""' <<< "$instance")
+        ldap_host=$(jq -r '.ldap_host // ""' <<< "$instance")
+        if [ -z "$mail_host" ] && [ -n "$site_host" ]; then
+          mail_host="mail-${site_host}"
+        fi
+        if [ -z "$ldap_host" ] && [ -n "$site_host" ]; then
+          ldap_host="ldap-${site_host}"
+        fi
+        mail_token=$(jq -r '.mail_token // ""' <<< "$instance")
+        ldap_bind_dn=$(fact openldap.bind_dn)
+        ldap_base_dn=$(fact openldap.base_dn)
+        ldap_bind_password=$(credential openldap.admin_password)
+        [ -n "$ldap_bind_password" ] || ldap_bind_password=$(fact openldap.bind_password)
+        for value in "$mail_token" "$ldap_bind_password"; do
+          [ -z "$value" ] || echo "::add-mask::${value}"
+        done
+        for name in mail_host ldap_host mail_token ldap_bind_dn ldap_base_dn ldap_bind_password; do
+          if [ -z "${!name}" ]; then
+            echo "::error::server ${index} of the batch has no ${name}; create the batch with the keycloak and openldap services, on a control plane that has them"
+            exit 1
+          fi
+        done
+
+        # What the control plane returns goes into URLs and GITHUB_ENV: hosts are DNS names, and no value spans lines.
+        for name in mail_host ldap_host; do
+          if ! [[ "${!name}" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]; then
+            echo "::error::server ${index} has a ${name} that is not a hostname"
+            exit 1
+          fi
+        done
+        for name in ldap_bind_dn ldap_base_dn ldap_bind_password mail_token; do
+          if [[ "${!name}" =~ [[:cntrl:]] ]]; then
+            echo "::error::server ${index} has a ${name} with a control character"
+            exit 1
+          fi
+        done
+
+        # Server check: licensed for SAML and LDAP, Inbucket answers to the stack's token, and the LDAP tunnel host
+        # is routed and accepts it (the tunnel answers a plain request with 426 once the token is right, 401 when not).
+        license=$(curl -fsS --max-time 60 --retry 3 -H "@${work}/server.auth" "${SITE_1_URL}/api/v4/license/client?format=old")
+        for feature in IsLicensed SAML LDAP; do
+          if [ "$(jq -r --arg f "$feature" '.[$f] // ""' <<< "$license")" != true ]; then
+            echo "::error::server ${index} is not licensed for ${feature}, which the SSO specs need"
+            exit 1
+          fi
+        done
+        printf 'Authorization: Basic %s\n' "$(printf 'inbucket:%s' "$mail_token" | base64 | tr -d '\n')" > "${work}/mail.auth"
+        printf 'Authorization: Basic %s\n' "$(printf 'ldap:%s' "$mail_token" | base64 | tr -d '\n')" > "${work}/ldap.auth"
+        mail_status=$(curl -sS --max-time 30 --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' -H "@${work}/mail.auth" "https://${mail_host}/api/v1/mailbox/serverprobe" || true)
+        if [ "$mail_status" != 200 ]; then
+          echo "::error::the mail host of server ${index} answered HTTP ${mail_status:-none} to the stack's token, not 200"
+          exit 1
+        fi
+        ldap_status=$(curl -sS --max-time 30 --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' -H "@${work}/ldap.auth" "https://${ldap_host}/tunnel" || true)
+        if [ "$ldap_status" != 426 ]; then
+          echo "::error::the LDAP tunnel host of server ${index} answered HTTP ${ldap_status:-none}, not 426: it is not routed, or refuses the stack's token"
+          exit 1
+        fi
+        echo "Server check passed for server ${index}: licensed for SAML and LDAP, mail and LDAP tunnel reachable"
+
         {
           echo "KEYCLOAK_URL=${url}"
           echo "KEYCLOAK_REALM=${realm}"
@@ -146,5 +216,16 @@ runs:
           echo "KEYCLOAK_OIDC_CLIENT_SECRET=${oidc_secret}"
           echo "KEYCLOAK_ADMIN_USERNAME=${admin_user}"
           echo "KEYCLOAK_ADMIN_PASSWORD=${admin_password}"
+          echo "INBUCKET_URL=https://${mail_host}"
+          echo "INBUCKET_USERNAME=inbucket"
+          echo "INBUCKET_PASSWORD=${mail_token}"
+          echo "LDAP_TUNNEL_URL=wss://${ldap_host}/tunnel"
+          echo "LDAP_TUNNEL_USERNAME=ldap"
+          echo "LDAP_TUNNEL_PASSWORD=${mail_token}"
+          echo "LDAP_BIND_DN=${ldap_bind_dn}"
+          echo "LDAP_BASE_DN=${ldap_base_dn}"
+          echo "LDAP_BIND_PASSWORD=${ldap_bind_password}"
+          echo "LDAP_MM_SERVER=openldap"
+          echo "LDAP_MM_PORT=389"
         } >> "$GITHUB_ENV"
         echo "Keycloak: server ${index}, realm ${realm}, SAML client ${saml_client}, OpenID Connect client ${oidc_client}"
