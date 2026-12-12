@@ -62,11 +62,21 @@ on:
         required: false
         type: string
         default: ""
+      spec_count:
+        description: "Detox iOS lanes, without specs: queue only this many specs, picked from spec_seed as mobile's pull request runs do; empty runs the lane's whole list"
+        required: false
+        type: string
+        default: "20"
+      spec_seed:
+        description: "The positive integer spec_count picks from: the same seed picks the same specs"
+        required: false
+        type: string
+        default: "1"
       parallelism:
         description: "Test System IO workers, 1 to 32, each on its own server"
         required: false
         type: string
-        default: "4"
+        default: "5"
       account:
         description: "AWS account whose control plane runs the batch"
         required: false
@@ -656,6 +666,8 @@ jobs:
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
+      spec_count: ${{ inputs.spec_count }}
+      spec_seed: ${{ inputs.spec_seed }}
       artifact_run_id: ${{ github.run_id }}
       ios_runner: ${{ inputs.ios_runner }}
       ios_device_name: ${{ inputs.ios_device_name }}
