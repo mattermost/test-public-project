@@ -45,7 +45,7 @@ on:
         type: string
         required: true
       branch:
-        description: "test-public-project: the mattermost-mobile branch of commit_sha, for the report"
+        description: "test-public-project: the branch the report is filed under: this repository's ref of the run (master), not the mattermost-mobile branch under test"
         type: string
         required: true
       tsio_name:
