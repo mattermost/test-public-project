@@ -78,14 +78,19 @@ on:
         description: "Detox configuration, ios.sim.debug or ios.ipad.debug"
         type: string
         default: "ios.sim.debug"
+      ios_runner:
+        description: "Runner label of the iOS jobs: xcode-27, macos-26 or macos-15, whichever ships the simulator runtime under test"
+        required: false
+        type: string
+        default: "xcode-27"
       ios_device_name:
-        description: "Simulator name"
+        description: "Simulator name; empty uses detox/.detoxrc.json of the commit"
         type: string
-        default: "iPhone 18 Pro"
+        default: ""
       ios_device_os_name:
-        description: "Simulator OS version"
+        description: "Simulator OS version; empty uses detox/.detoxrc.json of the commit"
         type: string
-        default: "iOS 27.2"
+        default: ""
       batch_size:
         description: "Specs per Test System IO lease. One lease is one Detox invocation on the worker's simulator (one worker, so its specs run in order), so a larger batch pays Detox, Jest and global setup once per lease."
         type: string
@@ -330,7 +335,7 @@ jobs:
       needs.begin.result == 'success'
     # xcode-27 ships the iOS 27.x runtimes and a ready simulator for each, and it is what the v2 Maestro lane runs on. The app is a
     # Release build with its bundle embedded, so the old macos-15 pin for Metro timing does not apply.
-    runs-on: xcode-27
+    runs-on: ${{ inputs.ios_runner }}
     # Setup and simulator boot (up to ~16 min), dispatch-run (150), and margin; the 4h batch TTL
     # still leaves time for the macOS runner queue.
     timeout-minutes: 210
@@ -343,11 +348,6 @@ jobs:
       matrix:
         worker: ${{ fromJSON(needs.prepare.outputs.workers) }}
     steps:
-      - name: Select Xcode 27.2
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
-          xcodebuild -version
-
       - name: Checkout Repository
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -355,6 +355,35 @@ jobs:
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
           fetch-depth: 1
+
+      # The target is detox/.detoxrc.json of the commit (ios.ipad for the iPad lane, else ios.simulator) unless the run names one.
+      - name: Resolve iOS target
+        env:
+          DETOX_RC_KEY: ${{ inputs.detox_config == 'ios.ipad.debug' && 'ios.ipad' || 'ios.simulator' }}
+        run: |
+          set -euo pipefail
+          name="${DEVICE_NAME:-}"
+          os="${DEVICE_OS_VERSION:-}"
+          if [ -z "$name" ]; then
+            name=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.type' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no ${DETOX_RC_KEY} device; pass ios_device_name"; exit 1; }
+          fi
+          if [ -z "$os" ]; then
+            os=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.os' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no os for ${DETOX_RC_KEY}; pass ios_device_os_name, or merge main into the commit"; exit 1; }
+          fi
+          echo "DEVICE_NAME=${name}" >> "$GITHUB_ENV"
+          echo "DEVICE_OS_VERSION=${os}" >> "$GITHUB_ENV"
+          echo "iOS target: ${name}, ${os}"
+
+      # The Xcode that ships the simulator runtime under test: the image's default is not always it.
+      - name: Select Xcode
+        run: |
+          if [ ! -f detox/scripts/select_xcode.sh ]; then
+            echo "::error::this commit has no detox/scripts/select_xcode.sh; merge main into it"
+            exit 1
+          fi
+          bash detox/scripts/select_xcode.sh "$DEVICE_OS_VERSION"
 
       # This run's commit, not the commit under test.
       # test-public-project: this repository's actions; e2e-test-stack-mobile-sites is mobile's e2e-test-stack-sites.

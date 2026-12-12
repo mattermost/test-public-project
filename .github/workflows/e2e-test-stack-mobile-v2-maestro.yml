@@ -96,14 +96,19 @@ on:
         description: "Workers, each with its own server"
         type: string
         default: "3"
+      ios_runner:
+        description: "Runner label of the iOS jobs: xcode-27, macos-26 or macos-15, whichever ships the simulator runtime under test"
+        required: false
+        type: string
+        default: "xcode-27"
       ios_device_name:
-        description: "iOS simulator name"
+        description: "Simulator name; empty uses detox/.detoxrc.json of the commit"
         type: string
-        default: "iPhone 18 Pro"
+        default: ""
       ios_device_os_name:
-        description: "iOS simulator OS version"
+        description: "Simulator OS version; empty uses detox/.detoxrc.json of the commit"
         type: string
-        default: "iOS 27.2"
+        default: ""
       android_avd_name:
         description: "Android emulator name; the AVD is <name>_api_<level>"
         type: string
@@ -468,7 +473,7 @@ jobs:
       !cancelled() && inputs.platform == 'ios' &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    runs-on: xcode-27
+    runs-on: ${{ inputs.ios_runner }}
     timeout-minutes: 150
     permissions:
       contents: read
@@ -479,11 +484,6 @@ jobs:
       matrix:
         worker: ${{ fromJSON(needs.prepare.outputs.workers) }}
     steps:
-      - name: Select Xcode 27.2
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
-          xcodebuild -version
-
       - name: Checkout Repository
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -491,6 +491,35 @@ jobs:
           repository: ${{ env.MOBILE_REPOSITORY }}
           ref: ${{ inputs.commit_sha }}
           persist-credentials: false
+
+      # The target is detox/.detoxrc.json of the commit (ios.ipad for the iPad lane, else ios.simulator) unless the run names one.
+      - name: Resolve iOS target
+        env:
+          DETOX_RC_KEY: ios.simulator
+        run: |
+          set -euo pipefail
+          name="${E2E_IOS_DEVICE_NAME:-}"
+          os="${E2E_IOS_DEVICE_OS_VERSION:-}"
+          if [ -z "$name" ]; then
+            name=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.type' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no ${DETOX_RC_KEY} device; pass ios_device_name"; exit 1; }
+          fi
+          if [ -z "$os" ]; then
+            os=$(jq -er --arg k "$DETOX_RC_KEY" '.devices[$k].device.os' detox/.detoxrc.json) \
+              || { echo "::error::detox/.detoxrc.json of this commit has no os for ${DETOX_RC_KEY}; pass ios_device_os_name, or merge main into the commit"; exit 1; }
+          fi
+          echo "E2E_IOS_DEVICE_NAME=${name}" >> "$GITHUB_ENV"
+          echo "E2E_IOS_DEVICE_OS_VERSION=${os}" >> "$GITHUB_ENV"
+          echo "iOS target: ${name}, ${os}"
+
+      # The Xcode that ships the simulator runtime under test: the image's default is not always it.
+      - name: Select Xcode
+        run: |
+          if [ ! -f detox/scripts/select_xcode.sh ]; then
+            echo "::error::this commit has no detox/scripts/select_xcode.sh; merge main into it"
+            exit 1
+          fi
+          bash detox/scripts/select_xcode.sh "$E2E_IOS_DEVICE_OS_VERSION"
 
       # This run's commit, not the commit under test, as in the Detox v2 templates.
       # test-public-project: with e2e-test-stack/scripts, for dispatch-run's per-flow hook.
