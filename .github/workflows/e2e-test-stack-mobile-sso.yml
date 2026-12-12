@@ -703,7 +703,7 @@ jobs:
       lane: ${{ inputs.lane }}
       status_context: e2e-test/detox-ios-sso-iphone-17-pro
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
-      branch: ${{ needs.resolve.outputs.test_branch }}
+      branch: ${{ github.ref_name }}
       tsio_name: mobile-sso-detox-ios
       specs: ${{ inputs.specs }}
       artifact_run_id: ${{ github.run_id }}
@@ -732,7 +732,7 @@ jobs:
       lane: ${{ inputs.lane }}
       status_context: e2e-test/detox-android-sso-pixel-8-api-35
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
-      branch: ${{ needs.resolve.outputs.test_branch }}
+      branch: ${{ github.ref_name }}
       tsio_name: mobile-sso-detox-android
       specs: ${{ inputs.specs }}
       runner: ${{ inputs.android_runner }}
