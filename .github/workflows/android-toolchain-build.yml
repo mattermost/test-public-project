@@ -13,8 +13,10 @@ name: Android Toolchain Build
 #   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
 #   image-drift     an expected runner image the runner is not, so the drift flag shows
 #
-# The build uploads android-build-files-<run id>, the artifact name mattermost-mobile's build uses, so the
-# Mobile v2 Android lane can take this run's id as artifact_run_id.
+# target picks the build: detox is mattermost-mobile's Detox debug app plus its androidTest APK
+# (android-build-files-<run id>), maestro its release APK (android-maestro-build-files-<run id>). Both artifacts
+# are named as mobile's builds name them, and E2E Test Stack - Mobile v2 takes either one as build_artifact (with
+# build_sha, the mobile commit this run's summary names) to run the detox-android or maestro-android lane on it.
 
 on:
   workflow_dispatch:
@@ -27,6 +29,13 @@ on:
         description: "Runner for the build; mattermost-mobile's is ubuntu-latest-8-cores"
         type: string
         default: ubuntu-latest
+      target:
+        description: "Which app to build: Detox's debug and androidTest APKs, or Maestro's release APK"
+        type: choice
+        default: detox
+        options:
+          - detox
+          - maestro
       scenario:
         description: "Which toolchain path to exercise"
         type: choice
@@ -37,7 +46,7 @@ on:
           - bad-download
           - image-drift
       upload_artifact:
-        description: "Upload the Detox APKs as android-build-files-<run id>"
+        description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
         default: true
 
@@ -71,6 +80,7 @@ jobs:
       ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
       MOBILE_REF: ${{ inputs.mobile_ref }}
       SCENARIO: ${{ inputs.scenario }}
+      TARGET: ${{ inputs.target }}
     steps:
       - name: Runner image
         run: |
@@ -88,6 +98,18 @@ jobs:
           repository: ${{ env.MOBILE_REPOSITORY }}
           ref: ${{ env.MOBILE_REF }}
           persist-credentials: false
+
+      - name: Record the mobile commit
+        run: |
+          {
+            echo "### Build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Target | \`${TARGET}\` |"
+            echo "| Scenario | \`${SCENARIO}\` |"
+            echo "| mattermost-mobile commit (build_sha) | \`$(git rev-parse HEAD)\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Checkout test-public-project
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
@@ -157,36 +179,67 @@ jobs:
           grep -qx "RESOLVED_NDK=${ORG_GRADLE_PROJECT_ndkVersion}" <<< "${resolved}"
           grep -qx "RESOLVED_BUILD_TOOLS=${ORG_GRADLE_PROJECT_buildToolsVersion}" <<< "${resolved}"
 
+      # What Gradle may not add by itself: the resolver chose these, so a new SDK directory means Gradle downloaded one.
+      - name: Snapshot the SDK
+        run: |
+          set -euo pipefail
+          for dir in ndk build-tools platforms; do
+            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
+          done
+
       - name: Detox build
+        if: inputs.target == 'detox'
         run: |
           set -euo pipefail
           cd detox
           npm ci --prefer-offline --no-audit --no-fund
-          npm run e2e:android-build 2>&1 | tee "${RUNNER_TEMP}/detox-build.log"
+          npm run e2e:android-build
 
-      # Gradle installs a missing NDK itself, the download this work removes from the build.
-      - name: Check Gradle did not download the NDK
-        run: |
-          if grep -q 'Preparing "Install NDK' "${RUNNER_TEMP}/detox-build.log"; then
-            echo "::error::Gradle downloaded an NDK during the build"
-            exit 1
-          fi
+      - name: Maestro build
+        if: inputs.target == 'maestro'
+        uses: ./.github/actions/build-android-maestro-apk
 
-      - name: Verify Detox APKs
+      # Gradle installs a missing SDK component itself, the download this work removes from the build.
+      - name: Check Gradle did not download SDK components
         run: |
-          for apk in android/app/build/outputs/apk/debug/app-debug.apk \
-                     android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
-            [ -f "$apk" ] || { echo "::error::Missing $apk"; exit 1; }
+          set -euo pipefail
+          for dir in ndk build-tools platforms; do
+            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
+            if ! diff "${RUNNER_TEMP}/sdk-before-${dir}.txt" "${RUNNER_TEMP}/sdk-after-${dir}.txt"; then
+              echo "::error::Gradle added to ${ANDROID_HOME}/${dir} during the build"
+              exit 1
+            fi
           done
 
-      - name: Upload Android Build
-        if: inputs.upload_artifact
+      - name: Verify APKs
+        run: |
+          if [ "${TARGET}" = detox ]; then
+            apks="android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          else
+            apks="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          for apk in ${apks}; do
+            [ -s "$apk" ] || { echo "::error::Missing $apk"; exit 1; }
+          done
+
+      - name: Upload Detox Android Build
+        if: inputs.upload_artifact && inputs.target == 'detox'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: android-build-files-${{ github.run_id }}
           path: |
             android/app/build/**/outputs/apk/debug/app-debug.apk
             android/app/build/**/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Upload Maestro Android Build
+        if: inputs.upload_artifact && inputs.target == 'maestro'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: android-maestro-build-files-${{ github.run_id }}
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           overwrite: true
           retention-days: 7
