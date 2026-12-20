@@ -217,7 +217,7 @@ jobs:
       - name: Snapshot the SDK
         run: |
           set -euo pipefail
-          for dir in ndk build-tools platforms; do
+          for dir in ndk build-tools platforms cmake; do
             ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
           done
 
@@ -237,7 +237,7 @@ jobs:
       - name: Check Gradle did not download SDK components
         run: |
           set -euo pipefail
-          for dir in ndk build-tools platforms; do
+          for dir in ndk build-tools platforms cmake; do
             ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
             if ! diff "${RUNNER_TEMP}/sdk-before-${dir}.txt" "${RUNNER_TEMP}/sdk-after-${dir}.txt"; then
               echo "::error::Gradle added to ${ANDROID_HOME}/${dir} during the build"
