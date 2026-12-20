@@ -14,8 +14,10 @@ run-name: "Mobile v2 Android build · ${{ inputs.mobile_branch }}${{ inputs.mobi
 # The artifacts carry mobile's names and layout, so a lane takes them like the ones of a mobile run. Nothing is
 # signed: no secret reaches the build, and the Intune submodule and the private repository are not touched.
 #
-# The runner is ubuntu-24.04 (4 vCPU, 16 GB): this repository has no larger runner, where mobile builds on
-# ubuntu-latest-8-cores. The Gradle heap is lowered to match; the first runs show what the timeouts need.
+# The build jobs run on ubuntu-latest, the image mobile's ubuntu-latest-8-cores runners are made from, because this
+# repository has no larger runner (4 vCPU, 16 GB here against 8 cores there). So a green run here shows the toolchain
+# builds on the image the stack uses, and the run summary names the image. The Gradle heap is lowered to match the
+# smaller machine; the first runs show what the timeouts need.
 
 on:
   workflow_dispatch:
@@ -81,7 +83,7 @@ jobs:
     name: Build the Detox APKs
     needs: resolve
     if: inputs.target != 'maestro'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       # 16 GB has to hold the Gradle daemon, the Kotlin daemon and Metro's node process (mobile uses 8g on 32 GB).
@@ -129,6 +131,7 @@ jobs:
             echo "| Gradle | $(grep -oE 'gradle-[0-9.]+' android/gradle/wrapper/gradle-wrapper.properties | head -1) |"
             echo "| NDK | $(grep -oE 'ndkVersion = "[^"]+"' android/build.gradle | head -1) |"
             echo "| compileSdk | $(grep -oE 'compileSdkVersion = [0-9]+' android/build.gradle | head -1) |"
+            echo "| Runner image | $(. /etc/os-release && echo "${PRETTY_NAME}"), image ${ImageVersion:-unknown} |"
             echo "| Runner | $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -165,7 +168,7 @@ jobs:
     name: Build the Maestro APK
     needs: resolve
     if: inputs.target != 'detox'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       # 16 GB has to hold the Gradle daemon, the Kotlin daemon and Metro's node process (mobile uses 8g on 32 GB).
@@ -191,6 +194,19 @@ jobs:
         with:
           sign: "false"
           save-cache: "false"
+
+      - name: ci/toolchain
+        run: |
+          set -euo pipefail
+          {
+            echo "### Toolchain (Maestro APK)"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ needs.resolve.outputs.sha }}\` |"
+            echo "| Java | $(java -version 2>&1 | head -1) |"
+            echo "| Runner image | $(. /etc/os-release && echo "${PRETTY_NAME}"), image ${ImageVersion:-unknown} |"
+            echo "| Runner | $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Sets RUNNING_E2E, caches Gradle and runs assembleRelease for x86_64, the emulator the lanes boot.
       - name: ci/maestro-build
