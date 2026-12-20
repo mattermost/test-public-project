@@ -19,7 +19,7 @@ inputs:
   expectations-file:
     description: Toolchain expectations file, relative to the repository root
     required: false
-    default: .github/toolchain-expectations.env
+    default: .github/toolchain-expectations.conf
 
 outputs:
   toolchain-downloaded:
@@ -57,7 +57,7 @@ runs:
       uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
       with:
         distribution: temurin
-        java-version: "17"
+        java-version: ${{ steps.toolchain.outputs.java_major }}
 
     - name: ci/jetify-android-libraries
       shell: bash

@@ -8,7 +8,7 @@ name: Android Toolchain Build
 # The resolver uses the Android SDK, NDK, build-tools, platform and JDK the runner image already ships when
 # they have the expected major, and only downloads the fallback (flagged in the job summary) when they do not.
 # Scenarios force the paths a normal run does not take:
-#   normal          expectations as in toolchain/toolchain-expectations.env
+#   normal          expectations as in toolchain/toolchain-expectations.conf
 #   force-fallback  NDK major no image has, so the fallback NDK is installed
 #   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
 #   image-drift     an expected runner image the runner is not, so the drift flag shows
@@ -121,7 +121,7 @@ jobs:
       - name: Apply the toolchain files
         run: |
           set -euo pipefail
-          cp tpp/toolchain/toolchain-expectations.env .github/toolchain-expectations.env
+          cp tpp/toolchain/toolchain-expectations.conf .github/toolchain-expectations.conf
           install -m 755 tpp/toolchain/resolve_toolchain.sh scripts/resolve_toolchain.sh
           cp tpp/toolchain/prepare-android-build/action.yaml .github/actions/prepare-android-build/action.yaml
           patch -p1 --fuzz=0 < tpp/toolchain/android-build-gradle.patch

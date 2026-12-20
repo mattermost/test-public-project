@@ -68,7 +68,7 @@ new_case() {
     export ImageOS=ubuntu26
     export INSTALL_RETRY_DELAY=0
     export INSTALL_RETRIES=3
-    export EXPECTATIONS_FILE="${script_dir}/toolchain-expectations.env"
+    export EXPECTATIONS_FILE="${script_dir}/toolchain-expectations.conf"
     out="${case_dir}/output"
     export GITHUB_OUTPUT="${out}"
     export GITHUB_ENV="${case_dir}/env"
@@ -161,7 +161,14 @@ new_case
 unset JAVA_HOME_17_X64
 run_resolver
 check "asks for setup-java" "downloaded" "$(output_value java_source)"
+check "names the Java major to install" "17" "$(output_value java_major)"
 check "flags the download" "true" "$(output_value toolchain_downloaded)"
+
+echo "== Java major comes from the expectations"
+new_case
+export JAVA_MAJOR=21
+run_resolver
+check "asks for setup-java for the expected major, not 17" "downloaded 21" "$(output_value java_source) $(output_value java_major)"
 
 echo "== different runner image"
 new_case

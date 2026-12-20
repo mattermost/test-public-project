@@ -9,7 +9,7 @@
 # A runner image that is not IMAGE_OS_EXPECTED is flagged the same way. Neither case fails the build.
 #
 # Environment:
-#   EXPECTATIONS_FILE    expectations file, default .github/toolchain-expectations.env; values already
+#   EXPECTATIONS_FILE    expectations file, default .github/toolchain-expectations.conf; values already
 #                        set in the environment win over the file
 #   ANDROID_HOME         Android SDK root (ANDROID_SDK_ROOT is the fallback)
 #   SDKMANAGER           sdkmanager to install with, default $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -19,7 +19,7 @@
 
 set -euo pipefail
 
-EXPECTATIONS_FILE="${EXPECTATIONS_FILE:-.github/toolchain-expectations.env}"
+EXPECTATIONS_FILE="${EXPECTATIONS_FILE:-.github/toolchain-expectations.conf}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
@@ -184,6 +184,7 @@ resolve_java() {
         add_row "Java" "${JAVA_MAJOR}" "none on the image, setup-java installs it" "downloaded"
     fi
     emit_output java_source "${java_source}"
+    emit_output java_major "${JAVA_MAJOR}"
 }
 
 detect_image_os() {
