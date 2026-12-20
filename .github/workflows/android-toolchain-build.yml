@@ -1,0 +1,279 @@
+---
+name: Android Toolchain Build
+
+# Exercises the Android toolchain resolver designed for mattermost-mobile before it is ported there: a mobile
+# checkout, the resolver, expectations file, build.gradle patch and prepare-android-build copy from toolchain/
+# laid over it, then the same unsigned Detox debug build that mattermost-mobile's e2e-test-build.yml does.
+#
+# The resolver uses the Android SDK, NDK, build-tools, platform and JDK the runner image already ships when
+# they have the expected major, and only downloads the fallback (flagged in the job summary) when they do not.
+# Scenarios force the paths a normal run does not take:
+#   normal          expectations as in toolchain/toolchain-expectations.conf
+#   force-fallback  NDK major no image has, so the fallback NDK is installed
+#   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
+#   image-drift     an expected runner image the runner is not, so the drift flag shows
+#
+# target picks the build: detox is mattermost-mobile's Detox debug app plus its androidTest APK
+# (android-build-files-<run id>), maestro its release APK (android-maestro-build-files-<run id>). Both artifacts
+# are named as mobile's builds name them, and E2E Test Stack - Mobile v2 takes either one as build_artifact (with
+# build_sha, the mobile commit this run's summary names) to run the detox-android or maestro-android lane on it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mobile_ref:
+        description: "The mattermost-mobile branch, tag or commit to build"
+        type: string
+        default: main
+      runner:
+        description: "Runner for the build; mattermost-mobile's is ubuntu-latest-8-cores"
+        type: string
+        default: ubuntu-latest
+      target:
+        description: "Which app to build: Detox's debug and androidTest APKs, or Maestro's release APK"
+        type: choice
+        default: detox
+        options:
+          - detox
+          - maestro
+      scenario:
+        description: "Which toolchain path to exercise"
+        type: choice
+        default: normal
+        options:
+          - normal
+          - force-fallback
+          - bad-download
+          - image-drift
+      java_major:
+        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); 25 needs Gradle 9.1 or newer"
+        type: string
+        default: "17"
+      gradle_version:
+        description: "Gradle version to move the wrapper to, e.g. 9.9.4; empty keeps the checkout's"
+        type: string
+        default: ""
+      node_major:
+        description: "Node major to write to .nvmrc, e.g. 26; empty keeps the checkout's"
+        type: string
+        default: ""
+      upload_artifact:
+        description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_REPOSITORY: mattermost/mattermost-mobile
+
+jobs:
+  resolver-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: shellcheck toolchain/*.sh
+
+      - name: Resolver unit tests
+        run: toolchain/test_resolve_toolchain.sh
+
+  build:
+    needs: resolver-tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
+      MOBILE_REF: ${{ inputs.mobile_ref }}
+      SCENARIO: ${{ inputs.scenario }}
+      TARGET: ${{ inputs.target }}
+      JAVA_MAJOR_INPUT: ${{ inputs.java_major }}
+      GRADLE_VERSION_INPUT: ${{ inputs.gradle_version }}
+      NODE_MAJOR_INPUT: ${{ inputs.node_major }}
+    steps:
+      - name: Runner image
+        run: |
+          echo "ImageOS=${ImageOS:-unset} ImageVersion=${ImageVersion:-unset}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-unset}"
+          grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+          echo "cores: $(nproc), memory: $(free -h | awk '/^Mem:/ {print $2}'), disk free: $(df -h / | awk 'NR==2 {print $4}')"
+          ls "${ANDROID_HOME}/ndk" "${ANDROID_HOME}/build-tools" || true
+          gradle --version | grep -E '^Gradle' || true
+
+      # The mobile checkout owns the workspace root: its local actions refer to each other as ./.github/actions/...
+      - name: Checkout mattermost-mobile
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ env.MOBILE_REF }}
+          persist-credentials: false
+
+      - name: Record the mobile commit
+        run: |
+          {
+            echo "### Build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Target | \`${TARGET}\` |"
+            echo "| Scenario | \`${SCENARIO}\` |"
+            echo "| Java / Gradle / Node overrides | \`${JAVA_MAJOR_INPUT}\` / \`${GRADLE_VERSION_INPUT:-none}\` / \`${NODE_MAJOR_INPUT:-none}\` |"
+            echo "| mattermost-mobile commit (build_sha) | \`$(git rev-parse HEAD)\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          path: tpp
+          persist-credentials: false
+
+      # The files to port to mattermost-mobile, laid over its checkout.
+      - name: Apply the toolchain files
+        run: |
+          set -euo pipefail
+          cp tpp/toolchain/toolchain-expectations.conf .github/toolchain-expectations.conf
+          install -m 755 tpp/toolchain/resolve_toolchain.sh scripts/resolve_toolchain.sh
+          cp tpp/toolchain/prepare-android-build/action.yaml .github/actions/prepare-android-build/action.yaml
+          patch -p1 --fuzz=0 < tpp/toolchain/android-build-gradle.patch
+
+      # Try a toolchain upgrade without touching mattermost-mobile: the same edits the port would make.
+      - name: Apply the version overrides
+        run: |
+          set -euo pipefail
+          echo "JAVA_MAJOR=${JAVA_MAJOR_INPUT}" >> "${GITHUB_ENV}"
+          if [[ -n "${GRADLE_VERSION_INPUT}" ]]; then
+            [[ "${GRADLE_VERSION_INPUT}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::gradle_version must look like 9.9.4"; exit 1; }
+            sed -i -E "s#gradle-[0-9][0-9.]*-(bin|all)\.zip#gradle-${GRADLE_VERSION_INPUT}-\1.zip#" android/gradle/wrapper/gradle-wrapper.properties
+            grep '^distributionUrl=' android/gradle/wrapper/gradle-wrapper.properties
+          fi
+          if [[ -n "${NODE_MAJOR_INPUT}" ]]; then
+            [[ "${NODE_MAJOR_INPUT}" =~ ^[0-9]+$ ]] || { echo "::error::node_major must be a whole number"; exit 1; }
+            echo "${NODE_MAJOR_INPUT}" > .nvmrc
+            # .npmrc sets engine-strict, so package.json has to allow the major too.
+            npm pkg set "engines.node=^22.11.0 || ^24.15.0 || ^${NODE_MAJOR_INPUT}.0.0"
+            cat .nvmrc
+          fi
+
+      - name: Set up the scenario
+        run: |
+          set -euo pipefail
+          case "${SCENARIO}" in
+            normal) ;;
+            force-fallback | bad-download)
+              # No image ships NDK 99; 27.1.12297006 is the version that failed to install on CI.
+              {
+                echo "NDK_MAJOR=99"
+                echo "NDK_FALLBACK=27.1.12297006"
+              } >> "${GITHUB_ENV}"
+              ;;
+            image-drift)
+              echo "IMAGE_OS_EXPECTED=ubuntu99" >> "${GITHUB_ENV}"
+              ;;
+            *)
+              echo "::error::Unknown scenario ${SCENARIO}"
+              exit 1
+              ;;
+          esac
+          if [[ "${SCENARIO}" == "bad-download" ]]; then
+            {
+              echo "REAL_SDKMANAGER=${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+              echo "SDKMANAGER=${GITHUB_WORKSPACE}/tpp/toolchain/flaky-sdkmanager.sh"
+              echo "FLAKY_SDKMANAGER_FAILURES=2"
+            } >> "${GITHUB_ENV}"
+          fi
+
+      - name: Prepare Android Build
+        id: prepare
+        uses: ./.github/actions/prepare-android-build
+        with:
+          sign: 'false'
+
+      - name: Show the toolchain in use
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | head -n 1
+          node --version
+          echo "ORG_GRADLE_PROJECT_ndkVersion=${ORG_GRADLE_PROJECT_ndkVersion:-unset}"
+          echo "ORG_GRADLE_PROJECT_buildToolsVersion=${ORG_GRADLE_PROJECT_buildToolsVersion:-unset}"
+          echo "toolchain-downloaded=${{ steps.prepare.outputs.toolchain-downloaded }} image-drift=${{ steps.prepare.outputs.image-drift }}"
+
+      # The versions Gradle resolved must be the ones the resolver chose, or the property wiring is broken.
+      - name: Check Gradle uses the resolved toolchain
+        working-directory: android
+        run: |
+          set -euo pipefail
+          resolved="$(./gradlew -q -I "${GITHUB_WORKSPACE}/tpp/toolchain/print-toolchain.init.gradle" help | grep '^RESOLVED_')"
+          echo "${resolved}"
+          grep -qx "RESOLVED_NDK=${ORG_GRADLE_PROJECT_ndkVersion}" <<< "${resolved}"
+          grep -qx "RESOLVED_BUILD_TOOLS=${ORG_GRADLE_PROJECT_buildToolsVersion}" <<< "${resolved}"
+
+      # What Gradle may not add by itself: the resolver chose these, so a new SDK directory means Gradle downloaded one.
+      - name: Snapshot the SDK
+        run: |
+          set -euo pipefail
+          for dir in ndk build-tools platforms; do
+            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
+          done
+
+      - name: Detox build
+        if: inputs.target == 'detox'
+        run: |
+          set -euo pipefail
+          cd detox
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run e2e:android-build
+
+      - name: Maestro build
+        if: inputs.target == 'maestro'
+        uses: ./.github/actions/build-android-maestro-apk
+
+      # Gradle installs a missing SDK component itself, the download this work removes from the build.
+      - name: Check Gradle did not download SDK components
+        run: |
+          set -euo pipefail
+          for dir in ndk build-tools platforms; do
+            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
+            if ! diff "${RUNNER_TEMP}/sdk-before-${dir}.txt" "${RUNNER_TEMP}/sdk-after-${dir}.txt"; then
+              echo "::error::Gradle added to ${ANDROID_HOME}/${dir} during the build"
+              exit 1
+            fi
+          done
+
+      - name: Verify APKs
+        run: |
+          if [ "${TARGET}" = detox ]; then
+            apks="android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          else
+            apks="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          for apk in ${apks}; do
+            [ -s "$apk" ] || { echo "::error::Missing $apk"; exit 1; }
+          done
+
+      - name: Upload Detox Android Build
+        if: inputs.upload_artifact && inputs.target == 'detox'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: android-build-files-${{ github.run_id }}
+          path: |
+            android/app/build/**/outputs/apk/debug/app-debug.apk
+            android/app/build/**/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Upload Maestro Android Build
+        if: inputs.upload_artifact && inputs.target == 'maestro'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: android-maestro-build-files-${{ github.run_id }}
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

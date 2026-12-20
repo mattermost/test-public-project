@@ -39,11 +39,11 @@ on:
         type: choice
         options: ["detox-ios", "detox-ipad", "detox-android", "maestro-ios", "maestro-android"]
       build_artifact:
-        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios, detox-ipad and maestro-ios, android-build-files-* for detox-android, android-maestro-build-files-* for maestro-android, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>; or, for the iOS lanes, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
+        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios, detox-ipad and maestro-ios, android-build-files-* for detox-android, android-maestro-build-files-* for maestro-android, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>; or, for the iOS lanes, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha; for the Android lanes, an android-build-files-* (detox-android) or android-maestro-build-files-* (maestro-android) artifact of a successful Android Toolchain Build run of this repository, with build_sha"
         required: true
         type: string
       build_sha:
-        description: "Only when build_artifact is from a Mobile v2 iOS Build run of this repository: the mattermost-mobile commit it built (its run summary names it), 7 to 40 hex characters"
+        description: "Only when build_artifact is from a Mobile v2 iOS Build or Android Toolchain Build run of this repository: the mattermost-mobile commit it built (its run summary names it), 7 to 40 hex characters"
         required: false
         type: string
         default: ""
@@ -196,15 +196,26 @@ jobs:
           BUILD_SHA: ${{ inputs.build_sha }}
         run: |
           set -euo pipefail
-          # A build of this repository's own Mobile v2 iOS Build workflow: the app is the same as mobile's, built from
-          # a mobile commit given as build_sha. Only its own successful runs (no forks run this workflow) are taken.
+          # A build of this repository's own Mobile v2 iOS Build workflow (iOS lanes) or Android Toolchain Build workflow
+          # (Android lanes): the app is the same as mobile's, built from a mobile commit given as build_sha. Only its own
+          # successful runs (no forks run these workflows) are taken.
           own="^https://github\.com/${GITHUB_REPOSITORY}/actions/runs/([0-9]+)/artifacts/([0-9]+)/?$"
           if [[ "$LINK" =~ $own ]]; then
             run_id=${BASH_REMATCH[1]}
             artifact_id=${BASH_REMATCH[2]}
-            case "$LANE" in detox-ios | detox-ipad | maestro-ios) ;; *)
-              echo "::error::only the iOS lanes take a build of this repository; ${LANE} needs a mattermost-mobile artifact"
-              exit 1 ;;
+            case "$LANE" in
+              detox-ios | detox-ipad | maestro-ios)
+                own_prefix=ios-build-simulator-; own_app=ios; own_platform=ios
+                own_workflow=e2e-test-stack-mobile-v2-ios-build.yml ;;
+              detox-android)
+                own_prefix=android-build-files-; own_app=android-detox; own_platform=android
+                own_workflow=android-toolchain-build.yml ;;
+              maestro-android)
+                own_prefix=android-maestro-build-files-; own_app=android-maestro; own_platform=android
+                own_workflow=android-toolchain-build.yml ;;
+              *)
+                echo "::error::${LANE} needs a mattermost-mobile artifact, not a build of this repository"
+                exit 1 ;;
             esac
             if ! [[ "$BUILD_SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
               echo "::error::build_sha, the mattermost-mobile commit the build was made from, is needed for a build of this repository"
@@ -218,8 +229,8 @@ jobs:
             info=$(e2e-test-stack/scripts/gh-api.sh "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}" \
               --jq '[.name, .expired, .workflow_run.id] | @tsv')
             IFS=$'\t' read -r name expired artifact_run <<< "$info"
-            if [[ "$name" != ios-build-simulator-* ]] || [ "$artifact_run" != "$run_id" ] || [ "$expired" != false ]; then
-              echo "::error::artifact ${artifact_id} is ${name} of run ${artifact_run}, expired=${expired}: not a live ios-build-simulator-* artifact of run ${run_id}"
+            if [[ "$name" != "${own_prefix}"* ]] || [ "$artifact_run" != "$run_id" ] || [ "$expired" != false ]; then
+              echo "::error::artifact ${artifact_id} is ${name} of run ${artifact_run}, expired=${expired}: not a live ${own_prefix}* artifact of run ${run_id}"
               exit 1
             fi
             newest=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}&per_page=100" \
@@ -231,9 +242,9 @@ jobs:
             info=$(e2e-test-stack/scripts/gh-api.sh "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" \
               --jq '[.name, .conclusion, .head_repository.full_name, .path] | @tsv')
             IFS=$'\t' read -r workflow conclusion head_repo path <<< "$info"
-            if [ "$head_repo" != "$GITHUB_REPOSITORY" ] || [[ "$path" != .github/workflows/e2e-test-stack-mobile-v2-ios-build.yml* ]] \
+            if [ "$head_repo" != "$GITHUB_REPOSITORY" ] || [[ "$path" != .github/workflows/${own_workflow}* ]] \
               || [ "$conclusion" != success ]; then
-              echo "::error::run ${run_id} is ${workflow} (${path}, ${conclusion}) of ${head_repo}, not a successful Mobile v2 iOS Build run of ${GITHUB_REPOSITORY}"
+              echo "::error::run ${run_id} is ${workflow} (${path}, ${conclusion}) of ${head_repo}, not a successful ${own_workflow} run of ${GITHUB_REPOSITORY}"
               exit 1
             fi
             {
@@ -241,11 +252,11 @@ jobs:
               echo "repository=${GITHUB_REPOSITORY}"
               echo "artifact_id=${artifact_id}"
               echo "sha=${sha}"
-              echo "platform=ios"
-              echo "app=ios"
+              echo "platform=${own_platform}"
+              echo "app=${own_app}"
             } >> "$GITHUB_OUTPUT"
             {
-              echo "### ios build"
+              echo "### ${own_platform} build"
               echo
               echo "| | |"
               echo "|---|---|"
