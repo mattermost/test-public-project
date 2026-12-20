@@ -1139,25 +1139,41 @@ jobs:
           Xvfb :99 -screen 0 1920x1080x24 &
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
 
-      # The runner image carries platform-tools and the android-35 and android-36 platforms (its Android SDK
-      # list), but not the emulator or any system image, so only those two are installed and cached.
+      - name: Accept Android licenses
+        run: |
+          mkdir -p ~/.android
+          { yes || true; } | sdkmanager --licenses > sdk_licenses_output.txt || true
+          if grep -q "All SDK package licenses accepted" sdk_licenses_output.txt; then
+            echo "All licenses accepted successfully."
+          else
+            echo "Licenses not fully accepted."
+            cat sdk_licenses_output.txt
+            exit 1
+          fi
+
+      # Same SDK cache strategy as e2e-android-template.yml (API 35, workspace cache).
       - name: Cache Android SDK components
         id: android-sdk-cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: .android-sdk-cache
-          key: android-sdk-${{ env.E2E_ANDROID_API_LEVEL }}-google-apis-x86_64-v3
+          key: android-sdk-${{ env.E2E_ANDROID_API_LEVEL }}-google-apis-x86_64-v2
 
       - name: Apply cached Android SDK components
         if: steps.android-sdk-cache.outputs.cache-hit == 'true'
         run: |
           API_LEVEL='${{ env.E2E_ANDROID_API_LEVEL }}'
-          for component in emulator; do
+          for component in platform-tools emulator; do
             if [ -d ".android-sdk-cache/${component}" ]; then
               rm -rf "${ANDROID_HOME:?}/${component}"
               cp -a ".android-sdk-cache/${component}" "${ANDROID_HOME}/"
             fi
           done
+          if [ -d ".android-sdk-cache/platforms/android-${API_LEVEL}" ]; then
+            rm -rf "${ANDROID_HOME}/platforms/android-${API_LEVEL}"
+            mkdir -p "${ANDROID_HOME}/platforms"
+            cp -a ".android-sdk-cache/platforms/android-${API_LEVEL}" "${ANDROID_HOME}/platforms/"
+          fi
           if [ -d ".android-sdk-cache/system-images/android-${API_LEVEL}" ]; then
             rm -rf "${ANDROID_HOME}/system-images/android-${API_LEVEL}"
             mkdir -p "${ANDROID_HOME}/system-images"
@@ -1173,7 +1189,7 @@ jobs:
           # Under pipefail, `yes` exits 141 (SIGPIPE) once sdkmanager closes stdin.
           for attempt in 1 2 3; do
             echo "SDK install attempt $attempt..."
-            if { yes || true; } | sdkmanager --install "emulator" "system-images;android-${API_LEVEL};google_apis;x86_64"; then
+            if { yes || true; } | sdkmanager --install "platform-tools" "emulator" "platforms;android-${API_LEVEL}" "system-images;android-${API_LEVEL};google_apis;x86_64"; then
               echo "SDK install succeeded on attempt $attempt"
               break
             fi
@@ -1184,8 +1200,10 @@ jobs:
             fi
             sleep 10
           done
-          mkdir -p .android-sdk-cache/system-images
+          mkdir -p .android-sdk-cache/platforms .android-sdk-cache/system-images
+          cp -a "${ANDROID_HOME}/platform-tools" .android-sdk-cache/
           cp -a "${ANDROID_HOME}/emulator" .android-sdk-cache/
+          cp -a "${ANDROID_HOME}/platforms/android-${API_LEVEL}" .android-sdk-cache/platforms/
           cp -a "${ANDROID_HOME}/system-images/android-${API_LEVEL}" .android-sdk-cache/system-images/
 
       - name: Cache Android Emulator & AVD

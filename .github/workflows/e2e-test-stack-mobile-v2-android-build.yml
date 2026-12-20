@@ -124,21 +124,72 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
           restore-keys: ${{ runner.os }}-gradle-
 
-      - name: ci/toolchain
+      # Ensures the toolchain the commit asks for. What the runner image has is used; what it lacks and the commit
+      # needs is installed with sdkmanager; then everything is checked again, and the job fails if any of it is still
+      # not as the commit asks. Java and Node come from the setup above (the commit's actions); they are checked, not
+      # installed here. The table in the job summary says which parts came from the image and which were installed.
+      - name: ci/ensure-toolchain
+        env:
+          COMMIT: ${{ needs.resolve.outputs.sha }}
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          status=0
+          table="${RUNNER_TEMP}/toolchain.md"
           {
             echo "### Toolchain"
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Commit | \`${{ needs.resolve.outputs.sha }}\` |"
-            echo "| Java | $(java -version 2>&1 | head -1) |"
-            echo "| Gradle | $(grep -oE 'gradle-[0-9.]+' android/gradle/wrapper/gradle-wrapper.properties | head -1) |"
-            echo "| NDK | $(grep -oE 'ndkVersion = "[^"]+"' android/build.gradle | head -1) |"
-            echo "| compileSdk | $(grep -oE 'compileSdkVersion = [0-9]+' android/build.gradle | head -1) |"
-            echo "| Runner image | $(. /etc/os-release && echo "${PRETTY_NAME}"), image ${ImageVersion:-unknown} |"
-            echo "| Runner | $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB |"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo
+            echo "Commit \`${COMMIT}\`"
+            echo
+            echo "| Tool | Wanted by the commit | Source | |"
+            echo "|---|---|---|---|"
+          } > "$table"
+          # row <tool> <wanted> <source> <ok|fail>
+          row() {
+            if [ "$4" = ok ]; then mark="✅"; else mark="❌"; echo "::error title=Toolchain::$1 $2: $3"; status=1; fi
+            echo "| $1 | $2 | $3 | $mark |" >> "$table"
+          }
+          . /etc/os-release
+          echo "| Runner image | | ${PRETTY_NAME}, image ${ImageVersion:-unknown}, $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB | |" >> "$table"
+
+          want_java=$(grep -A4 'ci/setup-java' .github/actions/prepare-android-build/action.yaml | grep -oE 'java-version: "?[0-9]+' | grep -oE '[0-9]+' | head -1)
+          have_java=$(java -version 2>&1 | head -1 | grep -oE '"[0-9]+' | tr -d '"')
+          if [ -n "$want_java" ] && [ "$want_java" = "$have_java" ]; then row Java "$want_java" "set up by prepare-android-build" ok
+          else row Java "${want_java:-?}" "found ${have_java:-none}" fail; fi
+          want_node=$(tr -dc '0-9.' < .nvmrc | cut -d. -f1)
+          have_node=$(node -v 2>/dev/null | tr -d v | cut -d. -f1)
+          if [ -n "$want_node" ] && [ "$want_node" = "$have_node" ]; then row Node "$want_node (.nvmrc)" "set up by prepare-node-deps" ok
+          else row Node "${want_node:-?}" "found ${have_node:-none}" fail; fi
+
+          compile=$(grep -oE 'compileSdkVersion = [0-9]+' android/build.gradle | grep -oE '[0-9]+')
+          tools=$(grep -oE 'buildToolsVersion = "[^"]+"' android/build.gradle | grep -oE '[0-9][0-9.]+')
+          ndk=$(grep -oE 'ndkVersion = "[^"]+"' android/build.gradle | grep -oE '[0-9][0-9.]+')
+          # <tool> <wanted> <directory> <sdkmanager package>
+          declare -a missing=() pkgs=()
+          want() {
+            if [ -d "$3" ]; then row "$1" "$2" "runner image" ok
+            else missing+=("$1|$2|$3"); pkgs+=("$4"); fi
+          }
+          want "compileSdk platform" "android-${compile}" "${sdk}/platforms/android-${compile}" "platforms;android-${compile}"
+          want "Build-tools" "${tools}" "${sdk}/build-tools/${tools}" "build-tools;${tools}"
+          want "NDK" "${ndk}" "${sdk}/ndk/${ndk}" "ndk;${ndk}"
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            echo "Not on the runner image, installing: ${pkgs[*]}"
+            # Under pipefail, `yes` exits 141 (SIGPIPE) once sdkmanager closes stdin.
+            for attempt in 1 2 3; do
+              if { yes || true; } | "${sdk}/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}"; then break; fi
+              echo "sdkmanager attempt ${attempt} failed"
+            done
+            for m in "${missing[@]}"; do
+              IFS='|' read -r tool wanted dir <<< "$m"
+              if [ -d "$dir" ]; then row "$tool" "$wanted" "installed by this step" ok
+              else row "$tool" "$wanted" "not on the image and the install failed" fail; fi
+            done
+          fi
+          echo "| Gradle wrapper | $(grep -oE 'gradle-[0-9.]+' android/gradle/wrapper/gradle-wrapper.properties | head -1) | fetched by the wrapper | |" >> "$table"
+          cat "$table" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - name: ci/detox-build
         run: |
@@ -200,18 +251,72 @@ jobs:
           sign: "false"
           save-cache: "false"
 
-      - name: ci/toolchain
+      # Ensures the toolchain the commit asks for. What the runner image has is used; what it lacks and the commit
+      # needs is installed with sdkmanager; then everything is checked again, and the job fails if any of it is still
+      # not as the commit asks. Java and Node come from the setup above (the commit's actions); they are checked, not
+      # installed here. The table in the job summary says which parts came from the image and which were installed.
+      - name: ci/ensure-toolchain
+        env:
+          COMMIT: ${{ needs.resolve.outputs.sha }}
+          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          status=0
+          table="${RUNNER_TEMP}/toolchain.md"
           {
-            echo "### Toolchain (Maestro APK)"
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Commit | \`${{ needs.resolve.outputs.sha }}\` |"
-            echo "| Java | $(java -version 2>&1 | head -1) |"
-            echo "| Runner image | $(. /etc/os-release && echo "${PRETTY_NAME}"), image ${ImageVersion:-unknown} |"
-            echo "| Runner | $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB |"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "### Toolchain"
+            echo
+            echo "Commit \`${COMMIT}\`"
+            echo
+            echo "| Tool | Wanted by the commit | Source | |"
+            echo "|---|---|---|---|"
+          } > "$table"
+          # row <tool> <wanted> <source> <ok|fail>
+          row() {
+            if [ "$4" = ok ]; then mark="✅"; else mark="❌"; echo "::error title=Toolchain::$1 $2: $3"; status=1; fi
+            echo "| $1 | $2 | $3 | $mark |" >> "$table"
+          }
+          . /etc/os-release
+          echo "| Runner image | | ${PRETTY_NAME}, image ${ImageVersion:-unknown}, $(nproc) vCPU, $(free -g | awk '/Mem:/ {print $2}') GB | |" >> "$table"
+
+          want_java=$(grep -A4 'ci/setup-java' .github/actions/prepare-android-build/action.yaml | grep -oE 'java-version: "?[0-9]+' | grep -oE '[0-9]+' | head -1)
+          have_java=$(java -version 2>&1 | head -1 | grep -oE '"[0-9]+' | tr -d '"')
+          if [ -n "$want_java" ] && [ "$want_java" = "$have_java" ]; then row Java "$want_java" "set up by prepare-android-build" ok
+          else row Java "${want_java:-?}" "found ${have_java:-none}" fail; fi
+          want_node=$(tr -dc '0-9.' < .nvmrc | cut -d. -f1)
+          have_node=$(node -v 2>/dev/null | tr -d v | cut -d. -f1)
+          if [ -n "$want_node" ] && [ "$want_node" = "$have_node" ]; then row Node "$want_node (.nvmrc)" "set up by prepare-node-deps" ok
+          else row Node "${want_node:-?}" "found ${have_node:-none}" fail; fi
+
+          compile=$(grep -oE 'compileSdkVersion = [0-9]+' android/build.gradle | grep -oE '[0-9]+')
+          tools=$(grep -oE 'buildToolsVersion = "[^"]+"' android/build.gradle | grep -oE '[0-9][0-9.]+')
+          ndk=$(grep -oE 'ndkVersion = "[^"]+"' android/build.gradle | grep -oE '[0-9][0-9.]+')
+          # <tool> <wanted> <directory> <sdkmanager package>
+          declare -a missing=() pkgs=()
+          want() {
+            if [ -d "$3" ]; then row "$1" "$2" "runner image" ok
+            else missing+=("$1|$2|$3"); pkgs+=("$4"); fi
+          }
+          want "compileSdk platform" "android-${compile}" "${sdk}/platforms/android-${compile}" "platforms;android-${compile}"
+          want "Build-tools" "${tools}" "${sdk}/build-tools/${tools}" "build-tools;${tools}"
+          want "NDK" "${ndk}" "${sdk}/ndk/${ndk}" "ndk;${ndk}"
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            echo "Not on the runner image, installing: ${pkgs[*]}"
+            # Under pipefail, `yes` exits 141 (SIGPIPE) once sdkmanager closes stdin.
+            for attempt in 1 2 3; do
+              if { yes || true; } | "${sdk}/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}"; then break; fi
+              echo "sdkmanager attempt ${attempt} failed"
+            done
+            for m in "${missing[@]}"; do
+              IFS='|' read -r tool wanted dir <<< "$m"
+              if [ -d "$dir" ]; then row "$tool" "$wanted" "installed by this step" ok
+              else row "$tool" "$wanted" "not on the image and the install failed" fail; fi
+            done
+          fi
+          echo "| Gradle wrapper | $(grep -oE 'gradle-[0-9.]+' android/gradle/wrapper/gradle-wrapper.properties | head -1) | fetched by the wrapper | |" >> "$table"
+          cat "$table" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       # Sets RUNNING_E2E, caches Gradle and runs assembleRelease for x86_64, the emulator the lanes boot.
       - name: ci/maestro-build
