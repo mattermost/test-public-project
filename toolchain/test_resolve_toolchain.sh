@@ -54,6 +54,29 @@ EOF
     chmod +x "${work}/sdkmanager"
 }
 
+# A fake Gradle wrapper: fails its first FAKE_GRADLEW_FAIL_FIRST runs, prints "Downloading" unless the wrapper's
+# distribution directory was seeded, then the version.
+write_fake_gradlew() {
+    cat > "${work}/gradlew" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+if [[ -n "${FAKE_GRADLEW_FAIL_FIRST:-}" ]]; then
+    runs_file="${FAKE_GRADLEW_RUNS_FILE}"
+    echo run >> "${runs_file}"
+    if [[ "$(wc -l < "${runs_file}" | tr -d ' ')" -le "${FAKE_GRADLEW_FAIL_FIRST}" ]]; then
+        echo "Exception in thread main: connection reset" >&2
+        exit 1
+    fi
+fi
+seeded="$(ls "${GRADLE_USER_HOME}"/wrapper/dists/gradle-9.9.4-all/*/gradle-9.9.4-all.zip.ok 2>/dev/null | head -n 1 || true)"
+if [[ -z "${seeded}" ]]; then
+    echo "Downloading https://services.gradle.org/distributions/gradle-9.9.4-all.zip"
+fi
+echo "Gradle 9.9.4"
+FAKE
+    chmod +x "${work}/gradlew"
+}
+
 # new_case: a fresh SDK with the expected toolchains on it, and clean outputs.
 new_case() {
     case_dir="$(mktemp -d "${work}/case.XXXXXX")"
@@ -66,6 +89,22 @@ new_case() {
     : > "${FAKE_CALLS_FILE}"
     unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API JAVA_MAJOR IMAGE_OS_EXPECTED
     export ImageOS=ubuntu26
+    # Node 26 cached on the runner and wanted by .nvmrc; Gradle 9.9.4 on the image and in the wrapper.
+    export RUNNER_TOOL_CACHE="${case_dir}/toolcache"
+    mkdir -p "${RUNNER_TOOL_CACHE}/node/26.15.0"
+    export NVMRC_FILE="${case_dir}/nvmrc"
+    echo 26 > "${NVMRC_FILE}"
+    export GRADLE_PROJECT_DIR="${case_dir}/android"
+    mkdir -p "${GRADLE_PROJECT_DIR}/gradle/wrapper"
+    echo 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.9.4-all.zip' > "${GRADLE_PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties"
+    cp "${work}/gradlew" "${GRADLE_PROJECT_DIR}/gradlew"
+    export GRADLE_USER_HOME="${case_dir}/gradle_home"
+    export GRADLE_HOME="${case_dir}/image/gradle-9.9.4"
+    mkdir -p "${GRADLE_HOME}/lib" "${GRADLE_HOME}/bin"
+    : > "${GRADLE_HOME}/bin/gradle"
+    chmod +x "${GRADLE_HOME}/bin/gradle"
+    export FAKE_GRADLEW_RUNS_FILE="${case_dir}/gradlew_runs"
+    unset FAKE_GRADLEW_FAIL_FIRST
     export INSTALL_RETRY_DELAY=0
     export INSTALL_RETRIES=3
     export EXPECTATIONS_FILE="${script_dir}/toolchain-expectations.conf"
@@ -90,6 +129,7 @@ calls() {
 }
 
 write_fake_sdkmanager
+write_fake_gradlew
 
 echo "== everything on the image"
 new_case
@@ -169,6 +209,54 @@ new_case
 export JAVA_MAJOR=21
 run_resolver
 check "asks for setup-java for the expected major, not 17" "downloaded 21" "$(output_value java_source) $(output_value java_major)"
+
+echo "== Gradle on the image is the wrapper's version"
+new_case
+run_resolver
+check "seeds the wrapper and does not download" "image 9.9.4" "$(output_value gradle_source) $(output_value gradle_version)"
+check "links the image's Gradle into the wrapper's distribution" "1" "$(find "${GRADLE_USER_HOME}/wrapper/dists/gradle-9.9.4-all" -maxdepth 2 -name 'gradle-9.9.4' -type l | wc -l | tr -d ' ')"
+check "uses the wrapper's hash directory" "80b3y5cru5pzbhqdexk67x7r9" "$(basename "$(dirname "$(find "${GRADLE_USER_HOME}/wrapper/dists/gradle-9.9.4-all" -name '*.ok')")")"
+
+echo "== Gradle on the image is another version"
+new_case
+mv "${GRADLE_HOME}" "${case_dir}/image/gradle-9.9.3"
+export GRADLE_HOME="${case_dir}/image/gradle-9.9.3"
+run_resolver
+check "does not seed, so the wrapper downloads" "downloaded" "$(output_value gradle_source)"
+check "flags the download" "true" "$(output_value toolchain_downloaded)"
+
+echo "== Gradle wrapper fails twice, then starts"
+new_case
+export FAKE_GRADLEW_FAIL_FIRST=2
+run_resolver
+check "retries and succeeds" "0 image" "${status} $(output_value gradle_source)"
+
+echo "== Gradle wrapper never starts"
+new_case
+export FAKE_GRADLEW_FAIL_FIRST=99
+run_resolver
+check "fails the job" 1 "${status}"
+
+echo "== Node"
+new_case
+run_resolver
+check "major cached on the runner" "image" "$(output_value node_source)"
+new_case
+echo 28 > "${NVMRC_FILE}"
+run_resolver
+check "major not cached is downloaded and flagged" "downloaded true" "$(output_value node_source) $(output_value toolchain_downloaded)"
+new_case
+echo 26.15.0 > "${NVMRC_FILE}"
+run_resolver
+check "exact version cached" "image" "$(output_value node_source)"
+new_case
+echo 26.14.0 > "${NVMRC_FILE}"
+run_resolver
+check "exact version not cached is downloaded" "downloaded" "$(output_value node_source)"
+new_case
+echo 'lts/*' > "${NVMRC_FILE}"
+run_resolver
+check "an alias is not checked and not flagged" "unchecked false" "$(output_value node_source) $(output_value toolchain_downloaded)"
 
 echo "== different runner image"
 new_case

@@ -8,11 +8,21 @@
 # job summary, a warning annotation and the step outputs so someone can review the expected versions.
 # A runner image that is not IMAGE_OS_EXPECTED is flagged the same way. Neither case fails the build.
 #
+# Node and Gradle are read from the files the build already reads (.nvmrc and gradle-wrapper.properties), so
+# there is no second copy of their versions. Node is checked against the runner's tool-cache, which setup-node
+# uses, so a major in .nvmrc (26) resolves to the cached 26.x while an exact version only does when that exact
+# version is cached. Gradle: when the image's Gradle is the wrapper's version, the wrapper's distribution
+# directory is seeded with it, and ./gradlew --version then shows whether the wrapper still had to download.
+#
 # Environment:
 #   EXPECTATIONS_FILE    expectations file, default .github/toolchain-expectations.conf; values already
 #                        set in the environment win over the file
 #   ANDROID_HOME         Android SDK root (ANDROID_SDK_ROOT is the fallback)
 #   SDKMANAGER           sdkmanager to install with, default $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+#   NVMRC_FILE           Node version file, default .nvmrc
+#   RUNNER_TOOL_CACHE    the runner's tool-cache, default /opt/hostedtoolcache
+#   GRADLE_PROJECT_DIR   directory with gradlew, default android
+#   GRADLE_USER_HOME     where the wrapper keeps distributions, default ~/.gradle
 #   INSTALL_RETRIES      install attempts per component, default 3
 #   INSTALL_RETRY_DELAY  seconds between attempts, default 5
 #   GITHUB_ENV, GITHUB_OUTPUT, GITHUB_PATH, GITHUB_STEP_SUMMARY  written when set
@@ -20,6 +30,8 @@
 set -euo pipefail
 
 EXPECTATIONS_FILE="${EXPECTATIONS_FILE:-.github/toolchain-expectations.conf}"
+NVMRC_FILE="${NVMRC_FILE:-.nvmrc}"
+GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
@@ -173,6 +185,9 @@ resolve_java() {
     java_home="${!java_var:-}"
     if [[ -n "${java_home}" && -d "${java_home}" ]]; then
         java_source="image"
+        # For this process too, which runs the Gradle wrapper below.
+        export JAVA_HOME="${java_home}"
+        export PATH="${java_home}/bin:${PATH}"
         emit_env JAVA_HOME "${java_home}"
         if [[ -n "${GITHUB_PATH:-}" ]]; then
             echo "${java_home}/bin" >> "${GITHUB_PATH}"
@@ -185,6 +200,126 @@ resolve_java() {
     fi
     emit_output java_source "${java_source}"
     emit_output java_major "${JAVA_MAJOR}"
+}
+
+# Node: setup-node takes its version from NVMRC_FILE and finds it in the tool-cache when it is there.
+resolve_node() {
+    local wanted cache found
+
+    [[ -f "${NVMRC_FILE}" ]] || { node_source="unchecked"; add_row "Node" "no ${NVMRC_FILE}" "-" "unchecked"; return 0; }
+    wanted="$(tr -d '[:space:]' < "${NVMRC_FILE}")"
+    wanted="${wanted#v}"
+    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node"
+
+    if [[ "${wanted}" =~ ^[0-9]+$ ]]; then
+        found="$(find_installed "${cache}" "${wanted}")"
+    elif [[ "${wanted}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -d "${cache}/${wanted}" ]]; then
+        found="${wanted}"
+    elif [[ "${wanted}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        found=""
+    else
+        node_source="unchecked"
+        add_row "Node" "${wanted}" "-" "unchecked"
+        emit_output node_source "${node_source}"
+        return 0
+    fi
+
+    if [[ -n "${found}" ]]; then
+        node_source="image"
+        add_row "Node" "${wanted}" "${found}" "image"
+    else
+        node_source="downloaded"
+        downloaded=true
+        add_row "Node" "${wanted}" "not in the tool-cache, setup-node downloads it" "downloaded"
+    fi
+    emit_output node_source "${node_source}"
+}
+
+# The wrapper's Gradle version, from distributionUrl, empty when it cannot be read.
+wrapper_gradle_version() {
+    local properties="${GRADLE_PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties"
+
+    [[ -f "${properties}" ]] || return 0
+    sed -nE 's#^distributionUrl=.*/gradle-([0-9][0-9.]*)-(bin|all)\.zip$#\1#p' "${properties}" | head -n 1
+}
+
+# The directory the wrapper unpacks a distribution into: dists/<zip name>/<base36 md5 of the URL>.
+wrapper_dist_dir() {
+    local properties="${GRADLE_PROJECT_DIR}/gradle/wrapper/gradle-wrapper.properties" url name hash
+
+    url="$(sed -n 's#^distributionUrl=##p' "${properties}" | head -n 1 | sed 's#\\##g')"
+    name="$(basename "${url}" .zip)"
+    hash="$(python3 -c 'import hashlib,sys
+n = int(hashlib.md5(sys.argv[1].encode()).hexdigest(), 16)
+digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+out = ""
+while n:
+    n, r = divmod(n, 36)
+    out = digits[r] + out
+print(out)' "${url}")"
+    printf '%s/wrapper/dists/%s/%s' "${GRADLE_USER_HOME:-${HOME}/.gradle}" "${name}" "${hash}"
+}
+
+# The image's Gradle installation directory, empty when the image has none.
+image_gradle_home() {
+    local gradle_bin
+
+    if [[ -n "${GRADLE_HOME:-}" && -x "${GRADLE_HOME}/bin/gradle" ]]; then
+        printf '%s' "${GRADLE_HOME}"
+    elif gradle_bin="$(command -v gradle 2>/dev/null)" && [[ -n "${gradle_bin}" ]]; then
+        gradle_bin="$(readlink -f "${gradle_bin}")"
+        printf '%s' "${gradle_bin%/bin/gradle}"
+    fi
+}
+
+# Gradle: seed the wrapper's distribution with the image's copy when the versions agree, then run the wrapper
+# (with retries) and see whether it still downloaded.
+resolve_gradle() {
+    local version home home_version dist_dir name attempt output
+
+    version="$(wrapper_gradle_version)"
+    if [[ -z "${version}" ]]; then
+        gradle_source="unchecked"
+        add_row "Gradle" "no wrapper found" "-" "unchecked"
+        emit_output gradle_source "${gradle_source}"
+        return 0
+    fi
+
+    home="$(image_gradle_home)"
+    if [[ -n "${home}" && -d "${home}/lib" ]]; then
+        home_version="${home##*/gradle-}"
+        if [[ "${home_version}" == "${version}" ]]; then
+            dist_dir="$(wrapper_dist_dir)"
+            name="$(basename "$(dirname "${dist_dir}")")"
+            if [[ ! -e "${dist_dir}/${name}.zip.ok" ]]; then
+                mkdir -p "${dist_dir}"
+                ln -sfn "${home}" "${dist_dir}/gradle-${version}"
+                : > "${dist_dir}/${name}.zip.lck"
+                : > "${dist_dir}/${name}.zip.ok"
+            fi
+        fi
+    fi
+
+    for ((attempt = 1; attempt <= INSTALL_RETRIES; attempt++)); do
+        if output="$(cd "${GRADLE_PROJECT_DIR}" && ./gradlew --version 2>&1)"; then
+            break
+        fi
+        echo "./gradlew --version failed on attempt ${attempt}: ${output}" >&2
+        if ((attempt == INSTALL_RETRIES)); then
+            fail "the Gradle wrapper could not start after ${INSTALL_RETRIES} attempts"
+        fi
+        sleep "${INSTALL_RETRY_DELAY}"
+    done
+
+    if grep -q '^Downloading ' <<< "${output}"; then
+        gradle_source="downloaded"
+        downloaded=true
+    else
+        gradle_source="image"
+    fi
+    emit_output gradle_version "${version}"
+    emit_output gradle_source "${gradle_source}"
+    add_row "Gradle" "${version} (wrapper)" "${version}" "${gradle_source}"
 }
 
 detect_image_os() {
@@ -238,6 +373,8 @@ main() {
     resolve_build_tools
     resolve_platform
     resolve_java
+    resolve_node
+    resolve_gradle
 
     image_os="$(detect_image_os)"
     if [[ "${image_os}" != "${IMAGE_OS_EXPECTED}" ]]; then

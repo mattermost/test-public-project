@@ -32,6 +32,16 @@ outputs:
 runs:
   using: composite
   steps:
+    # First, so the tool-cache and the Gradle distribution are looked at before setup-node or the wrapper change
+    # them. Use the toolchains the runner image ships when they have the expected version, and download the
+    # fallback (flagged in the job summary) only when they do not.
+    - name: ci/resolve-android-toolchain
+      id: toolchain
+      shell: bash
+      env:
+        EXPECTATIONS_FILE: ${{ inputs.expectations-file }}
+      run: ./scripts/resolve_toolchain.sh
+
     - name: ci/prepare-mobile-build
       uses: ./.github/actions/prepare-mobile-build
       with:
@@ -42,15 +52,6 @@ runs:
       uses: ./.github/actions/setup-intune
       with:
         ssh-private-key: ${{ inputs.intune-ssh-private-key }}
-
-    # Use the toolchains the runner image ships when they have the expected major, and download the
-    # fallback (flagged in the job summary) only when they do not.
-    - name: ci/resolve-android-toolchain
-      id: toolchain
-      shell: bash
-      env:
-        EXPECTATIONS_FILE: ${{ inputs.expectations-file }}
-      run: ./scripts/resolve_toolchain.sh
 
     - name: ci/setup-java
       if: steps.toolchain.outputs.java_source != 'image'

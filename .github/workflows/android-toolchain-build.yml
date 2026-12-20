@@ -45,6 +45,18 @@ on:
           - force-fallback
           - bad-download
           - image-drift
+      java_major:
+        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); 25 needs Gradle 9.1 or newer"
+        type: string
+        default: "17"
+      gradle_version:
+        description: "Gradle version to move the wrapper to, e.g. 9.9.4; empty keeps the checkout's"
+        type: string
+        default: ""
+      node_major:
+        description: "Node major to write to .nvmrc, e.g. 26; empty keeps the checkout's"
+        type: string
+        default: ""
       upload_artifact:
         description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
@@ -81,6 +93,9 @@ jobs:
       MOBILE_REF: ${{ inputs.mobile_ref }}
       SCENARIO: ${{ inputs.scenario }}
       TARGET: ${{ inputs.target }}
+      JAVA_MAJOR_INPUT: ${{ inputs.java_major }}
+      GRADLE_VERSION_INPUT: ${{ inputs.gradle_version }}
+      NODE_MAJOR_INPUT: ${{ inputs.node_major }}
     steps:
       - name: Runner image
         run: |
@@ -108,6 +123,7 @@ jobs:
             echo "|---|---|"
             echo "| Target | \`${TARGET}\` |"
             echo "| Scenario | \`${SCENARIO}\` |"
+            echo "| Java / Gradle / Node overrides | \`${JAVA_MAJOR_INPUT}\` / \`${GRADLE_VERSION_INPUT:-none}\` / \`${NODE_MAJOR_INPUT:-none}\` |"
             echo "| mattermost-mobile commit (build_sha) | \`$(git rev-parse HEAD)\` |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -125,6 +141,24 @@ jobs:
           install -m 755 tpp/toolchain/resolve_toolchain.sh scripts/resolve_toolchain.sh
           cp tpp/toolchain/prepare-android-build/action.yaml .github/actions/prepare-android-build/action.yaml
           patch -p1 --fuzz=0 < tpp/toolchain/android-build-gradle.patch
+
+      # Try a toolchain upgrade without touching mattermost-mobile: the same edits the port would make.
+      - name: Apply the version overrides
+        run: |
+          set -euo pipefail
+          echo "JAVA_MAJOR=${JAVA_MAJOR_INPUT}" >> "${GITHUB_ENV}"
+          if [[ -n "${GRADLE_VERSION_INPUT}" ]]; then
+            [[ "${GRADLE_VERSION_INPUT}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::gradle_version must look like 9.9.4"; exit 1; }
+            sed -i -E "s#gradle-[0-9][0-9.]*-(bin|all)\.zip#gradle-${GRADLE_VERSION_INPUT}-\1.zip#" android/gradle/wrapper/gradle-wrapper.properties
+            grep '^distributionUrl=' android/gradle/wrapper/gradle-wrapper.properties
+          fi
+          if [[ -n "${NODE_MAJOR_INPUT}" ]]; then
+            [[ "${NODE_MAJOR_INPUT}" =~ ^[0-9]+$ ]] || { echo "::error::node_major must be a whole number"; exit 1; }
+            echo "${NODE_MAJOR_INPUT}" > .nvmrc
+            # .npmrc sets engine-strict, so package.json has to allow the major too.
+            npm pkg set "engines.node=^22.11.0 || ^24.15.0 || ^${NODE_MAJOR_INPUT}.0.0"
+            cat .nvmrc
+          fi
 
       - name: Set up the scenario
         run: |
