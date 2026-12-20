@@ -57,6 +57,22 @@ on:
         description: "Node major to write to .nvmrc, e.g. 26; empty keeps the checkout's"
         type: string
         default: ""
+      stacktrace:
+        description: "Diagnosis: run Gradle directly with --stacktrace (Detox target only)"
+        type: boolean
+        default: false
+      jvm_args:
+        description: "Diagnosis: org.gradle.jvmargs for the Gradle daemon, e.g. -Xmx6g --enable-native-access=ALL-UNNAMED; empty keeps the project's"
+        type: string
+        default: ""
+      java_tool_options:
+        description: "Diagnosis: JAVA_TOOL_OPTIONS for every JVM of the job, e.g. --enable-native-access=ALL-UNNAMED"
+        type: string
+        default: ""
+      preinstall_cmake:
+        description: "Diagnosis: install CMake 3.22.1 with sdkmanager before Gradle, instead of leaving it to the build"
+        type: boolean
+        default: false
       upload_artifact:
         description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
@@ -96,6 +112,9 @@ jobs:
       JAVA_MAJOR_INPUT: ${{ inputs.java_major }}
       GRADLE_VERSION_INPUT: ${{ inputs.gradle_version }}
       NODE_MAJOR_INPUT: ${{ inputs.node_major }}
+      JVM_ARGS_INPUT: ${{ inputs.jvm_args }}
+      JAVA_TOOL_OPTIONS_INPUT: ${{ inputs.java_tool_options }}
+      STACKTRACE_INPUT: ${{ inputs.stacktrace }}
     steps:
       - name: Runner image
         run: |
@@ -147,6 +166,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "JAVA_MAJOR=${JAVA_MAJOR_INPUT}" >> "${GITHUB_ENV}"
+          if [[ -n "${JAVA_TOOL_OPTIONS_INPUT}" ]]; then
+            echo "JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS_INPUT}" >> "${GITHUB_ENV}"
+          fi
           if [[ -n "${GRADLE_VERSION_INPUT}" ]]; then
             [[ "${GRADLE_VERSION_INPUT}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::gradle_version must look like 9.9.4"; exit 1; }
             sed -i -E "s#gradle-[0-9][0-9.]*-(bin|all)\.zip#gradle-${GRADLE_VERSION_INPUT}-\1.zip#" android/gradle/wrapper/gradle-wrapper.properties
@@ -213,6 +235,12 @@ jobs:
           grep -qx "RESOLVED_NDK=${ORG_GRADLE_PROJECT_ndkVersion}" <<< "${resolved}"
           grep -qx "RESOLVED_BUILD_TOOLS=${ORG_GRADLE_PROJECT_buildToolsVersion}" <<< "${resolved}"
 
+      - name: Pre-install CMake
+        if: inputs.preinstall_cmake
+        run: |
+          set -euo pipefail
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${ANDROID_HOME}" --install "cmake;3.22.1" < /dev/null
+
       # What Gradle may not add by itself: the resolver chose these, so a new SDK directory means Gradle downloaded one.
       - name: Snapshot the SDK
         run: |
@@ -227,7 +255,20 @@ jobs:
           set -euo pipefail
           cd detox
           npm ci --prefer-offline --no-audit --no-fund
-          npm run e2e:android-build
+          if [[ "${STACKTRACE_INPUT}" == "true" || -n "${JVM_ARGS_INPUT}" ]]; then
+            # The same Gradle command as detox/scripts/run_android_gradle_build.sh, with the diagnosis options.
+            args=()
+            if [[ "${STACKTRACE_INPUT}" == "true" ]]; then
+              args+=(--stacktrace)
+            fi
+            if [[ -n "${JVM_ARGS_INPUT}" ]]; then
+              args+=("-Dorg.gradle.jvmargs=${JVM_ARGS_INPUT}")
+            fi
+            cd ../android
+            ./gradlew "${args[@]}" assembleDebug app:assembleAndroidTest -DtestBuildType=debug
+          else
+            npm run e2e:android-build
+          fi
 
       - name: Maestro build
         if: inputs.target == 'maestro'
