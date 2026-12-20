@@ -1,0 +1,87 @@
+name: prepare-android-build
+description: Action to prepare environment for android build
+
+inputs:
+  sign:
+    description: Flag to enable android package signing
+    default: "true"
+  intune-enabled:
+    description: 'Enable Intune MAM features'
+    required: false
+    default: 'false'
+  intune-ssh-private-key:
+    description: 'SSH private key for Intune submodule repository access (required if intune-enabled is 1 or true)'
+    required: false
+  save-cache:
+    description: "'false' restores caches without saving them, for a run of untrusted code"
+    required: false
+    default: "true"
+  expectations-file:
+    description: Toolchain expectations file, relative to the repository root
+    required: false
+    default: .github/toolchain-expectations.env
+
+outputs:
+  toolchain-downloaded:
+    description: "'true' when the runner image lacked an expected toolchain and the fallback was downloaded"
+    value: ${{ steps.toolchain.outputs.toolchain_downloaded }}
+  image-drift:
+    description: "'true' when the runner image is not the one the expectations were written for"
+    value: ${{ steps.toolchain.outputs.image_drift }}
+
+runs:
+  using: composite
+  steps:
+    - name: ci/prepare-mobile-build
+      uses: ./.github/actions/prepare-mobile-build
+      with:
+        save-cache: ${{ inputs.save-cache }}
+
+    - name: ci/setup-intune
+      if: inputs.intune-enabled == '1' || inputs.intune-enabled == 'true'
+      uses: ./.github/actions/setup-intune
+      with:
+        ssh-private-key: ${{ inputs.intune-ssh-private-key }}
+
+    # Use the toolchains the runner image ships when they have the expected major, and download the
+    # fallback (flagged in the job summary) only when they do not.
+    - name: ci/resolve-android-toolchain
+      id: toolchain
+      shell: bash
+      env:
+        EXPECTATIONS_FILE: ${{ inputs.expectations-file }}
+      run: ./scripts/resolve_toolchain.sh
+
+    - name: ci/setup-java
+      if: steps.toolchain.outputs.java_source != 'image'
+      uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - name: ci/jetify-android-libraries
+      shell: bash
+      run: |
+        echo "::group::jetify-android-libraries"
+        ./node_modules/.bin/jetify
+        echo "::endgroup::"
+
+    - name: ci/checkout-private-repo
+      if: ${{ inputs.sign == 'true' }}
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        repository: mattermost/mattermost-mobile-private
+        token: ${{ env.MATTERMOST_BUILD_GH_TOKEN }}
+        path: ${{ github.workspace }}/mattermost-mobile-private
+
+    - name: ci/append-keystore-to-android-build-for-signing
+      if: ${{ inputs.sign == 'true' }}
+      shell: bash
+      run: |
+        echo "::group::append-keystore-to-android-build-for-signing"
+        cp ${{ github.workspace }}/mattermost-mobile-private/android/${STORE_FILE} android/app/${STORE_FILE}
+        echo "" | tee -a android/gradle.properties > /dev/null
+        echo MATTERMOST_RELEASE_STORE_FILE=${STORE_FILE} | tee -a android/gradle.properties > /dev/null
+        echo ${STORE_ALIAS} | tee -a android/gradle.properties > /dev/null
+        echo ${STORE_PASSWORD} | tee -a android/gradle.properties > /dev/null
+        echo "::endgroup::"

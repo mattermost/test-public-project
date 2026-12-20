@@ -14,6 +14,11 @@ rules:
       .github/workflows/e2e-test-stack-mobile-v2-ios.yml
       .github/workflows/e2e-test-stack-mobile-v2-maestro.yml
       .github/actions/e2e-test-stack-mobile-sites/action.yml
+      toolchain/prepare-android-build/action.yaml
+  # toolchain/prepare-android-build/action.yaml is mattermost-mobile's action with the resolver step added.
+  document-start:
+    ignore: |
+      toolchain/prepare-android-build/action.yaml
   # GitHub Actions' `on:` key is not a boolean.
   truthy:
     check-keys: false

@@ -1,0 +1,192 @@
+---
+name: Android Toolchain Build
+
+# Exercises the Android toolchain resolver designed for mattermost-mobile before it is ported there: a mobile
+# checkout, the resolver, expectations file, build.gradle patch and prepare-android-build copy from toolchain/
+# laid over it, then the same unsigned Detox debug build that mattermost-mobile's e2e-test-build.yml does.
+#
+# The resolver uses the Android SDK, NDK, build-tools, platform and JDK the runner image already ships when
+# they have the expected major, and only downloads the fallback (flagged in the job summary) when they do not.
+# Scenarios force the paths a normal run does not take:
+#   normal          expectations as in toolchain/toolchain-expectations.env
+#   force-fallback  NDK major no image has, so the fallback NDK is installed
+#   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
+#   image-drift     an expected runner image the runner is not, so the drift flag shows
+#
+# The build uploads android-build-files-<run id>, the artifact name mattermost-mobile's build uses, so the
+# Mobile v2 Android lane can take this run's id as artifact_run_id.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mobile_ref:
+        description: "The mattermost-mobile branch, tag or commit to build"
+        type: string
+        default: main
+      runner:
+        description: "Runner for the build; mattermost-mobile's is ubuntu-latest-8-cores"
+        type: string
+        default: ubuntu-latest
+      scenario:
+        description: "Which toolchain path to exercise"
+        type: choice
+        default: normal
+        options:
+          - normal
+          - force-fallback
+          - bad-download
+          - image-drift
+      upload_artifact:
+        description: "Upload the Detox APKs as android-build-files-<run id>"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_REPOSITORY: mattermost/mattermost-mobile
+
+jobs:
+  resolver-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: shellcheck toolchain/*.sh
+
+      - name: Resolver unit tests
+        run: toolchain/test_resolve_toolchain.sh
+
+  build:
+    needs: resolver-tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
+      MOBILE_REF: ${{ inputs.mobile_ref }}
+      SCENARIO: ${{ inputs.scenario }}
+    steps:
+      - name: Runner image
+        run: |
+          echo "ImageOS=${ImageOS:-unset} ImageVersion=${ImageVersion:-unset}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-unset}"
+          grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
+          echo "cores: $(nproc), memory: $(free -h | awk '/^Mem:/ {print $2}'), disk free: $(df -h / | awk 'NR==2 {print $4}')"
+          ls "${ANDROID_HOME}/ndk" "${ANDROID_HOME}/build-tools" || true
+          gradle --version | grep -E '^Gradle' || true
+
+      # The mobile checkout owns the workspace root: its local actions refer to each other as ./.github/actions/...
+      - name: Checkout mattermost-mobile
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ env.MOBILE_REF }}
+          persist-credentials: false
+
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          path: tpp
+          persist-credentials: false
+
+      # The files to port to mattermost-mobile, laid over its checkout.
+      - name: Apply the toolchain files
+        run: |
+          set -euo pipefail
+          cp tpp/toolchain/toolchain-expectations.env .github/toolchain-expectations.env
+          install -m 755 tpp/toolchain/resolve_toolchain.sh scripts/resolve_toolchain.sh
+          cp tpp/toolchain/prepare-android-build/action.yaml .github/actions/prepare-android-build/action.yaml
+          patch -p1 --fuzz=0 < tpp/toolchain/android-build-gradle.patch
+
+      - name: Set up the scenario
+        run: |
+          set -euo pipefail
+          case "${SCENARIO}" in
+            normal) ;;
+            force-fallback | bad-download)
+              # No image ships NDK 99; 27.1.12297006 is the version that failed to install on CI.
+              {
+                echo "NDK_MAJOR=99"
+                echo "NDK_FALLBACK=27.1.12297006"
+              } >> "${GITHUB_ENV}"
+              ;;
+            image-drift)
+              echo "IMAGE_OS_EXPECTED=ubuntu99" >> "${GITHUB_ENV}"
+              ;;
+            *)
+              echo "::error::Unknown scenario ${SCENARIO}"
+              exit 1
+              ;;
+          esac
+          if [[ "${SCENARIO}" == "bad-download" ]]; then
+            {
+              echo "REAL_SDKMANAGER=${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+              echo "SDKMANAGER=${GITHUB_WORKSPACE}/tpp/toolchain/flaky-sdkmanager.sh"
+              echo "FLAKY_SDKMANAGER_FAILURES=2"
+            } >> "${GITHUB_ENV}"
+          fi
+
+      - name: Prepare Android Build
+        id: prepare
+        uses: ./.github/actions/prepare-android-build
+        with:
+          sign: 'false'
+
+      - name: Show the toolchain in use
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | head -n 1
+          node --version
+          echo "ORG_GRADLE_PROJECT_ndkVersion=${ORG_GRADLE_PROJECT_ndkVersion:-unset}"
+          echo "ORG_GRADLE_PROJECT_buildToolsVersion=${ORG_GRADLE_PROJECT_buildToolsVersion:-unset}"
+          echo "toolchain-downloaded=${{ steps.prepare.outputs.toolchain-downloaded }} image-drift=${{ steps.prepare.outputs.image-drift }}"
+
+      # The versions Gradle resolved must be the ones the resolver chose, or the property wiring is broken.
+      - name: Check Gradle uses the resolved toolchain
+        working-directory: android
+        run: |
+          set -euo pipefail
+          resolved="$(./gradlew -q -I "${GITHUB_WORKSPACE}/tpp/toolchain/print-toolchain.init.gradle" help | grep '^RESOLVED_')"
+          echo "${resolved}"
+          grep -qx "RESOLVED_NDK=${ORG_GRADLE_PROJECT_ndkVersion}" <<< "${resolved}"
+          grep -qx "RESOLVED_BUILD_TOOLS=${ORG_GRADLE_PROJECT_buildToolsVersion}" <<< "${resolved}"
+
+      - name: Detox build
+        run: |
+          set -euo pipefail
+          cd detox
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run e2e:android-build 2>&1 | tee "${RUNNER_TEMP}/detox-build.log"
+
+      # Gradle installs a missing NDK itself, the download this work removes from the build.
+      - name: Check Gradle did not download the NDK
+        run: |
+          if grep -q 'Preparing "Install NDK' "${RUNNER_TEMP}/detox-build.log"; then
+            echo "::error::Gradle downloaded an NDK during the build"
+            exit 1
+          fi
+
+      - name: Verify Detox APKs
+        run: |
+          for apk in android/app/build/outputs/apk/debug/app-debug.apk \
+                     android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk; do
+            [ -f "$apk" ] || { echo "::error::Missing $apk"; exit 1; }
+          done
+
+      - name: Upload Android Build
+        if: inputs.upload_artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: android-build-files-${{ github.run_id }}
+          path: |
+            android/app/build/**/outputs/apk/debug/app-debug.apk
+            android/app/build/**/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
