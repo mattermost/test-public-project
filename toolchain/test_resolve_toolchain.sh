@@ -80,15 +80,19 @@ FAKE
     chmod +x "${work}/gradlew"
 }
 
+# The Java major the expectations file asks for; the cases put their JDK where the resolver looks for it.
+java_major="$(sed -n 's/^JAVA_MAJOR=//p' "${script_dir}/toolchain-expectations.conf")"
+java_var="JAVA_HOME_${java_major}_X64"
+
 # new_case: a fresh SDK with the expected toolchains on it, and clean outputs.
 new_case() {
     case_dir="$(mktemp -d "${work}/case.XXXXXX")"
     export ANDROID_HOME="${case_dir}/sdk"
     mkdir -p "${ANDROID_HOME}/ndk/27.3.13750724" "${ANDROID_HOME}/build-tools/36.1.0" \
-        "${ANDROID_HOME}/build-tools/36.0.0" "${ANDROID_HOME}/platforms/android-36" "${case_dir}/jdk17"
+        "${ANDROID_HOME}/build-tools/36.0.0" "${ANDROID_HOME}/platforms/android-36" "${case_dir}/jdk"
     # Hosted images export JAVA_HOME_<major>_X64 for every JDK they ship; only the case's own may be set.
-    unset JAVA_HOME_8_X64 JAVA_HOME_11_X64 JAVA_HOME_21_X64 JAVA_HOME_25_X64
-    export JAVA_HOME_17_X64="${case_dir}/jdk17"
+    unset JAVA_HOME_8_X64 JAVA_HOME_11_X64 JAVA_HOME_17_X64 JAVA_HOME_21_X64 JAVA_HOME_25_X64
+    export "${java_var}=${case_dir}/jdk"
     export SDKMANAGER="${work}/sdkmanager"
     export FAKE_CALLS_FILE="${case_dir}/sdkmanager_calls"
     : > "${FAKE_CALLS_FILE}"
@@ -150,7 +154,7 @@ check "flags no download" "false" "$(output_value toolchain_downloaded)"
 check "flags no drift" "false" "$(output_value image_drift)"
 check "hands the NDK to Gradle" "1" "$(grep -c '^ORG_GRADLE_PROJECT_ndkVersion=27.3.13750724$' "${GITHUB_ENV}")"
 check "hands the build-tools to Gradle" "1" "$(grep -c '^ORG_GRADLE_PROJECT_buildToolsVersion=36.1.0$' "${GITHUB_ENV}")"
-check "selects the image JDK" "1" "$(grep -c "^JAVA_HOME=${JAVA_HOME_17_X64}\$" "${GITHUB_ENV}")"
+check "selects the image JDK" "1" "$(grep -c "^JAVA_HOME=${!java_var}\$" "${GITHUB_ENV}")"
 
 echo "== highest NDK of the expected major wins"
 new_case
@@ -204,18 +208,17 @@ check "says why" "1" "$(grep -c 'could not install ndk;27.3.13750724 after 3 att
 
 echo "== no JDK of the expected major"
 new_case
-unset JAVA_HOME_17_X64
+unset "${java_var}"
 run_resolver
 check "asks for setup-java" "downloaded" "$(output_value java_source)"
-check "names the Java major to install" "17" "$(output_value java_major)"
+check "names the Java major to install" "${java_major}" "$(output_value java_major)"
 check "flags the download" "true" "$(output_value toolchain_downloaded)"
 
 echo "== Java major comes from the expectations"
 new_case
-unset JAVA_HOME_21_X64
-export JAVA_MAJOR=21
+export JAVA_MAJOR=99
 run_resolver
-check "asks for setup-java for the expected major, not 17" "downloaded 21" "$(output_value java_source) $(output_value java_major)"
+check "asks for setup-java for the expected major, not the default" "downloaded 99" "$(output_value java_source) $(output_value java_major)"
 
 echo "== Gradle on the image is the wrapper's version"
 new_case
