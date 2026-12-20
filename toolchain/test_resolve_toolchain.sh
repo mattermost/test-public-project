@@ -42,7 +42,6 @@ case "${package}" in
     ndk\;*) target="${ANDROID_HOME}/ndk/${package#ndk;}" ;;
     build-tools\;*) target="${ANDROID_HOME}/build-tools/${package#build-tools;}" ;;
     platforms\;*) target="${ANDROID_HOME}/platforms/${package#platforms;}" ;;
-    cmake\;*) target="${ANDROID_HOME}/cmake/${package#cmake;}" ;;
     *) exit 2 ;;
 esac
 if [[ "${calls}" -le "${FAKE_FAIL_FIRST:-0}" ]]; then
@@ -86,15 +85,14 @@ new_case() {
     case_dir="$(mktemp -d "${work}/case.XXXXXX")"
     export ANDROID_HOME="${case_dir}/sdk"
     mkdir -p "${ANDROID_HOME}/ndk/27.3.13750724" "${ANDROID_HOME}/build-tools/36.1.0" \
-        "${ANDROID_HOME}/build-tools/36.0.0" "${ANDROID_HOME}/platforms/android-36" "${ANDROID_HOME}/cmake/3.22.1" \
-        "${ANDROID_HOME}/cmake/3.31.5" "${case_dir}/jdk17"
+        "${ANDROID_HOME}/build-tools/36.0.0" "${ANDROID_HOME}/platforms/android-36" "${case_dir}/jdk17"
     # Hosted images export JAVA_HOME_<major>_X64 for every JDK they ship; only the case's own may be set.
     unset JAVA_HOME_8_X64 JAVA_HOME_11_X64 JAVA_HOME_21_X64 JAVA_HOME_25_X64
     export JAVA_HOME_17_X64="${case_dir}/jdk17"
     export SDKMANAGER="${work}/sdkmanager"
     export FAKE_CALLS_FILE="${case_dir}/sdkmanager_calls"
     : > "${FAKE_CALLS_FILE}"
-    unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API CMAKE_VERSION JAVA_MAJOR IMAGE_OS_EXPECTED
+    unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API JAVA_MAJOR IMAGE_OS_EXPECTED
     export ImageOS=ubuntu26
     # Node 26 cached on the runner and wanted by .nvmrc; Gradle 9.9.4 on the image and in the wrapper.
     export RUNNER_TOOL_CACHE="${case_dir}/toolcache"
@@ -145,7 +143,6 @@ check "exits 0" 0 "${status}"
 check "uses the image NDK" "27.3.13750724 image" "$(output_value ndk_version) $(output_value ndk_source)"
 check "uses the image build-tools 36.1.x, not 36.0.0" "36.1.0 image" "$(output_value build_tools_version) $(output_value build_tools_source)"
 check "uses the image platform" "image" "$(output_value platform_source)"
-check "uses the image CMake" "image" "$(output_value cmake_source)"
 check "prints the table to the log" "1" "$(grep -c '^| NDK | 27.x | 27.3.13750724 | image |' "${case_dir}/log")"
 check "uses the image Java" "image" "$(output_value java_source)"
 check "downloads nothing" 0 "$(calls)"
@@ -185,13 +182,6 @@ new_case
 rm -rf "${ANDROID_HOME}/platforms/android-36"
 run_resolver
 check "installs the platform" "platforms;android-36" "$(head -n 1 "${FAKE_CALLS_FILE}")"
-
-echo "== CMake version missing on the image (the image's other CMake does not count)"
-new_case
-rm -rf "${ANDROID_HOME}/cmake/3.22.1"
-run_resolver
-check "installs the exact version" "cmake;3.22.1" "$(head -n 1 "${FAKE_CALLS_FILE}")"
-check "reports CMake downloaded" "downloaded true" "$(output_value cmake_source) $(output_value toolchain_downloaded)"
 
 echo "== install fails twice, then succeeds"
 new_case

@@ -3,7 +3,7 @@
 # Resolve the Android toolchain on a CI runner.
 #
 # Prefer what the runner image already ships: any NDK <NDK_MAJOR>.x, any build-tools
-# <BUILD_TOOLS_VERSION>.x, platform android-<PLATFORM_API>, CMake <CMAKE_VERSION> and JAVA_HOME_<JAVA_MAJOR>_X64. Only when the
+# <BUILD_TOOLS_VERSION>.x, platform android-<PLATFORM_API> and JAVA_HOME_<JAVA_MAJOR>_X64. Only when the
 # image lacks one of them is the fallback installed (sdkmanager, with retries), and that is flagged in the
 # job summary, a warning annotation and the step outputs so someone can review the expected versions.
 # A runner image that is not IMAGE_OS_EXPECTED is flagged the same way. Neither case fails the build.
@@ -35,7 +35,7 @@ GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-REQUIRED_KEYS="IMAGE_OS_EXPECTED JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API CMAKE_VERSION"
+REQUIRED_KEYS="IMAGE_OS_EXPECTED JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
 
 summary_rows=""
 downloaded=false
@@ -175,21 +175,6 @@ resolve_platform() {
     fi
     emit_output platform_source "${platform_source}"
     add_row "Platform" "android-${PLATFORM_API}" "android-${PLATFORM_API}" "${platform_source}"
-}
-
-# CMake: exactly the version the native modules ask for; the image's other versions do not satisfy it.
-resolve_cmake() {
-    local cmake_dir="${ANDROID_HOME}/cmake/${CMAKE_VERSION}"
-
-    if [[ -d "${cmake_dir}" ]]; then
-        cmake_source="image"
-    else
-        install_component "cmake;${CMAKE_VERSION}" "${cmake_dir}"
-        cmake_source="downloaded"
-        downloaded=true
-    fi
-    emit_output cmake_source "${cmake_source}"
-    add_row "CMake" "${CMAKE_VERSION}" "${CMAKE_VERSION}" "${cmake_source}"
 }
 
 # Java cannot be installed from here: when the image has no JDK of the expected major, the caller falls
@@ -402,7 +387,6 @@ main() {
     resolve_ndk
     resolve_build_tools
     resolve_platform
-    resolve_cmake
     resolve_java
     resolve_node
     resolve_gradle
@@ -422,7 +406,7 @@ main() {
     write_log_table "${image_os}"
     write_summary "${image_os}" "${drift}"
 
-    echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, CMake ${cmake_source}, Java ${java_source}, image ${image_os}"
+    echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, Java ${java_source}, image ${image_os}"
 }
 
 main "$@"
