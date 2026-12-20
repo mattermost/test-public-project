@@ -39,11 +39,11 @@ on:
         type: choice
         options: ["detox-ios", "detox-ipad", "detox-android", "maestro-ios", "maestro-android"]
       build_artifact:
-        description: "Link to an artifact of a mattermost-mobile run: ios-build-simulator-* for detox-ios, detox-ipad and maestro-ios, android-build-files-* for detox-android, android-maestro-build-files-* for maestro-android, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>; or, for the iOS lanes, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
+        description: "Link to an artifact of a mattermost-mobile run, or of a Mobile v2 iOS Build or Android Build run of this repository: ios-build-simulator-* for detox-ios, detox-ipad and maestro-ios, android-build-files-* for detox-android, android-maestro-build-files-* for maestro-android, e.g. https://github.com/mattermost/mattermost-mobile/actions/runs/<run>/artifacts/<id>; or, for the iOS lanes, an ios-build-simulator-* artifact of a successful E2E Test Stack - Mobile v2 iOS Build run of this repository, with build_sha"
         required: true
         type: string
       build_sha:
-        description: "Only when build_artifact is from a Mobile v2 iOS Build run of this repository: the mattermost-mobile commit it built (its run summary names it), 7 to 40 hex characters"
+        description: "Only when build_artifact is from a Mobile v2 iOS Build or Android Build run of this repository: the mattermost-mobile commit it built (its run summary names it), 7 to 40 hex characters"
         required: false
         type: string
         default: ""
@@ -116,10 +116,11 @@ on:
         type: string
         default: ""
       android_runner:
-        description: "Runner for the Android workers, Detox and Maestro; only ubuntu-24.04 until this repository is granted a larger runner"
+        description: "Runner for the Android workers, Detox and Maestro: ubuntu-latest (Ubuntu 26.04), the image of mobile's ubuntu-latest-8-cores runners, or ubuntu-24.04 to test the older one. This repository has no larger runner"
         required: false
-        type: string
-        default: "ubuntu-24.04"
+        type: choice
+        options: ["ubuntu-latest", "ubuntu-24.04"]
+        default: "ubuntu-latest"
 
 permissions:
   contents: read
@@ -133,7 +134,7 @@ jobs:
   # with detox/maestro/setup for a Maestro lane; and checks the two differ only under detox/ and .github/ and in
   # Markdown files.
   resolve:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       run_id: ${{ steps.artifact.outputs.run_id }}
@@ -177,10 +178,13 @@ jobs:
             exit 1
           fi
           # Fail before create spins up servers: a runner this repository can't claim queues the
-          # worker forever instead of failing, leaving its server idle until the TTL reaper takes it.
-          if [[ "$LANE" == *-android ]] && [ "$ANDROID_RUNNER" != ubuntu-24.04 ]; then
-            echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores"
-            exit 1
+          # worker forever instead of failing, leaving its server idle until the TTL reaper takes it. The templates
+          # take the runner only from the same fixed map.
+          if [[ "$LANE" == *-android ]]; then
+            case "$ANDROID_RUNNER" in ubuntu-latest | ubuntu-24.04) ;; *)
+              echo "::error::android_runner must be ubuntu-latest or ubuntu-24.04, got '${ANDROID_RUNNER}'; this repository has no larger runner such as ubuntu-latest-8-cores"
+              exit 1 ;;
+            esac
           fi
           {
             echo "batch=${batch}"
@@ -196,15 +200,20 @@ jobs:
           BUILD_SHA: ${{ inputs.build_sha }}
         run: |
           set -euo pipefail
-          # A build of this repository's own Mobile v2 iOS Build workflow: the app is the same as mobile's, built from
-          # a mobile commit given as build_sha. Only its own successful runs (no forks run this workflow) are taken.
+          # A build of this repository's own Mobile v2 iOS Build or Android Build workflow: the app is the same as
+          # mobile's, built from a mobile commit given as build_sha. Only its own successful runs (no forks run these
+          # workflows) are taken, and each lane takes only its own kind of build.
           own="^https://github\.com/${GITHUB_REPOSITORY}/actions/runs/([0-9]+)/artifacts/([0-9]+)/?$"
           if [[ "$LINK" =~ $own ]]; then
             run_id=${BASH_REMATCH[1]}
             artifact_id=${BASH_REMATCH[2]}
-            case "$LANE" in detox-ios | detox-ipad | maestro-ios) ;; *)
-              echo "::error::only the iOS lanes take a build of this repository; ${LANE} needs a mattermost-mobile artifact"
-              exit 1 ;;
+            case "$LANE" in
+              detox-ios | detox-ipad | maestro-ios)
+                own_name='ios-build-simulator-*'; own_workflow=e2e-test-stack-mobile-v2-ios-build.yml; own_platform=ios; own_app=ios ;;
+              detox-android)
+                own_name='android-build-files-*'; own_workflow=e2e-test-stack-mobile-v2-android-build.yml; own_platform=android; own_app=android-detox ;;
+              maestro-android)
+                own_name='android-maestro-build-files-*'; own_workflow=e2e-test-stack-mobile-v2-android-build.yml; own_platform=android; own_app=android-maestro ;;
             esac
             if ! [[ "$BUILD_SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
               echo "::error::build_sha, the mattermost-mobile commit the build was made from, is needed for a build of this repository"
@@ -218,8 +227,10 @@ jobs:
             info=$(e2e-test-stack/scripts/gh-api.sh "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}" \
               --jq '[.name, .expired, .workflow_run.id] | @tsv')
             IFS=$'\t' read -r name expired artifact_run <<< "$info"
-            if [[ "$name" != ios-build-simulator-* ]] || [ "$artifact_run" != "$run_id" ] || [ "$expired" != false ]; then
-              echo "::error::artifact ${artifact_id} is ${name} of run ${artifact_run}, expired=${expired}: not a live ios-build-simulator-* artifact of run ${run_id}"
+            # own_name is a glob on purpose: android-build-files-<run id>.
+            # shellcheck disable=SC2053
+            if [[ "$name" != $own_name ]] || [ "$artifact_run" != "$run_id" ] || [ "$expired" != false ]; then
+              echo "::error::artifact ${artifact_id} is ${name} of run ${artifact_run}, expired=${expired}: not a live ${own_name} artifact of run ${run_id}, which ${LANE} needs"
               exit 1
             fi
             newest=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?name=${name}&per_page=100" \
@@ -231,9 +242,9 @@ jobs:
             info=$(e2e-test-stack/scripts/gh-api.sh "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" \
               --jq '[.name, .conclusion, .head_repository.full_name, .path] | @tsv')
             IFS=$'\t' read -r workflow conclusion head_repo path <<< "$info"
-            if [ "$head_repo" != "$GITHUB_REPOSITORY" ] || [[ "$path" != .github/workflows/e2e-test-stack-mobile-v2-ios-build.yml* ]] \
+            if [ "$head_repo" != "$GITHUB_REPOSITORY" ] || [[ "$path" != .github/workflows/${own_workflow}* ]] \
               || [ "$conclusion" != success ]; then
-              echo "::error::run ${run_id} is ${workflow} (${path}, ${conclusion}) of ${head_repo}, not a successful Mobile v2 iOS Build run of ${GITHUB_REPOSITORY}"
+              echo "::error::run ${run_id} is ${workflow} (${path}, ${conclusion}) of ${head_repo}, not a successful ${own_workflow} run of ${GITHUB_REPOSITORY}"
               exit 1
             fi
             {
@@ -241,11 +252,11 @@ jobs:
               echo "repository=${GITHUB_REPOSITORY}"
               echo "artifact_id=${artifact_id}"
               echo "sha=${sha}"
-              echo "platform=ios"
-              echo "app=ios"
+              echo "platform=${own_platform}"
+              echo "app=${own_app}"
             } >> "$GITHUB_OUTPUT"
             {
-              echo "### ios build"
+              echo "### ${own_app} build"
               echo
               echo "| | |"
               echo "|---|---|"
@@ -523,7 +534,7 @@ jobs:
   # artifact holds the whole build directory, over a gigabyte), or Maestro's Android release APK.
   app:
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: ci/download-mobile-build
