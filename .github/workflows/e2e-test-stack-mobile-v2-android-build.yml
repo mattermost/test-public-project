@@ -54,7 +54,7 @@ jobs:
   # Finds the commit and checks it is on the branch. No mobile code is run here.
   resolve:
     name: Resolve the commit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
