@@ -83,6 +83,8 @@ new_case() {
     export ANDROID_HOME="${case_dir}/sdk"
     mkdir -p "${ANDROID_HOME}/ndk/27.3.13750724" "${ANDROID_HOME}/build-tools/36.1.0" \
         "${ANDROID_HOME}/build-tools/36.0.0" "${ANDROID_HOME}/platforms/android-36" "${case_dir}/jdk17"
+    # Hosted images export JAVA_HOME_<major>_X64 for every JDK they ship; only the case's own may be set.
+    unset JAVA_HOME_8_X64 JAVA_HOME_11_X64 JAVA_HOME_21_X64 JAVA_HOME_25_X64
     export JAVA_HOME_17_X64="${case_dir}/jdk17"
     export SDKMANAGER="${work}/sdkmanager"
     export FAKE_CALLS_FILE="${case_dir}/sdkmanager_calls"
@@ -206,6 +208,7 @@ check "flags the download" "true" "$(output_value toolchain_downloaded)"
 
 echo "== Java major comes from the expectations"
 new_case
+unset JAVA_HOME_21_X64
 export JAVA_MAJOR=21
 run_resolver
 check "asks for setup-java for the expected major, not 17" "downloaded 21" "$(output_value java_source) $(output_value java_major)"
