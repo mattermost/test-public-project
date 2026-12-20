@@ -217,8 +217,8 @@ jobs:
       - name: Snapshot the SDK
         run: |
           set -euo pipefail
-          for dir in ndk build-tools platforms; do
-            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
+          for dir in ndk build-tools platforms cmake; do
+            { ls -1 "${ANDROID_HOME}/${dir}" 2>/dev/null || true; } > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
           done
 
       - name: Detox build
@@ -233,17 +233,27 @@ jobs:
         if: inputs.target == 'maestro'
         uses: ./.github/actions/build-android-maestro-apk
 
-      # Gradle installs a missing SDK component itself, the download this work removes from the build.
+      # Gradle installs a missing SDK component itself, the download this work removes from the build. The NDK,
+      # build-tools and platform are the resolver's to provide, so a new one fails the job. CMake is left to Gradle
+      # (the native modules ask for a version the image does not ship), so a new one only warns and is listed.
       - name: Check Gradle did not download SDK components
         run: |
           set -euo pipefail
+          for dir in ndk build-tools platforms cmake; do
+            { ls -1 "${ANDROID_HOME}/${dir}" 2>/dev/null || true; } > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
+          done
           for dir in ndk build-tools platforms; do
-            ls -1 "${ANDROID_HOME}/${dir}" > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
             if ! diff "${RUNNER_TEMP}/sdk-before-${dir}.txt" "${RUNNER_TEMP}/sdk-after-${dir}.txt"; then
               echo "::error::Gradle added to ${ANDROID_HOME}/${dir} during the build"
               exit 1
             fi
           done
+          if added="$(comm -13 "${RUNNER_TEMP}/sdk-before-cmake.txt" "${RUNNER_TEMP}/sdk-after-cmake.txt")" && [[ -n "${added}" ]]; then
+            echo "::warning::Gradle installed CMake during the build: $(tr '\n' ' ' <<< "${added}")"
+            {
+              echo "> Gradle installed CMake during the build: \`$(tr '\n' ' ' <<< "${added}")\`, a version the image does not ship."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
       - name: Verify APKs
         run: |

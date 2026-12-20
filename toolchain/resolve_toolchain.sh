@@ -342,6 +342,17 @@ detect_image_os() {
     fi
 }
 
+# The same table as the job summary, in the log, where the summary is not readable from the API or a log search.
+write_log_table() {
+    local image_os="$1"
+
+    echo "::group::Toolchain summary"
+    echo "Runner image: ${image_os}${ImageVersion:+ (version ${ImageVersion})}, expected ${IMAGE_OS_EXPECTED}"
+    echo "| Toolchain | Expected | Used | Source |"
+    printf '%s' "${summary_rows}"
+    echo "::endgroup::"
+}
+
 write_summary() {
     local image_os="$1" drift="$2"
 
@@ -392,6 +403,7 @@ main() {
     emit_output image_os "${image_os}"
     emit_output image_drift "${drift}"
     emit_output toolchain_downloaded "${downloaded}"
+    write_log_table "${image_os}"
     write_summary "${image_os}" "${drift}"
 
     echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, Java ${java_source}, image ${image_os}"
