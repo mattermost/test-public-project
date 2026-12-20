@@ -46,17 +46,17 @@ on:
           - bad-download
           - image-drift
       java_major:
-        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); 25 needs Gradle 9.1 or newer"
+        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); empty uses toolchain-expectations.conf. 25 fails the native configure step with this repo's AGP"
         type: string
-        default: "17"
+        default: ""
       gradle_version:
         description: "Gradle version to move the wrapper to, e.g. 9.9.4; empty keeps the checkout's"
         type: string
         default: ""
       node_major:
-        description: "Node major to write to .nvmrc, e.g. 26; empty keeps the checkout's"
+        description: "Node major to write to .nvmrc; empty keeps the checkout's (24.15.0, which the image does not cache)"
         type: string
-        default: ""
+        default: "26"
       upload_artifact:
         description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
@@ -123,7 +123,7 @@ jobs:
             echo "|---|---|"
             echo "| Target | \`${TARGET}\` |"
             echo "| Scenario | \`${SCENARIO}\` |"
-            echo "| Java / Gradle / Node overrides | \`${JAVA_MAJOR_INPUT}\` / \`${GRADLE_VERSION_INPUT:-none}\` / \`${NODE_MAJOR_INPUT:-none}\` |"
+            echo "| Java / Gradle / Node overrides | \`${JAVA_MAJOR_INPUT:-expectations}\` / \`${GRADLE_VERSION_INPUT:-none}\` / \`${NODE_MAJOR_INPUT:-none}\` |"
             echo "| mattermost-mobile commit (build_sha) | \`$(git rev-parse HEAD)\` |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -146,7 +146,9 @@ jobs:
       - name: Apply the version overrides
         run: |
           set -euo pipefail
-          echo "JAVA_MAJOR=${JAVA_MAJOR_INPUT}" >> "${GITHUB_ENV}"
+          if [[ -n "${JAVA_MAJOR_INPUT}" ]]; then
+            echo "JAVA_MAJOR=${JAVA_MAJOR_INPUT}" >> "${GITHUB_ENV}"
+          fi
           if [[ -n "${GRADLE_VERSION_INPUT}" ]]; then
             [[ "${GRADLE_VERSION_INPUT}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::gradle_version must look like 9.9.4"; exit 1; }
             sed -i -E "s#gradle-[0-9][0-9.]*-(bin|all)\.zip#gradle-${GRADLE_VERSION_INPUT}-\1.zip#" android/gradle/wrapper/gradle-wrapper.properties
