@@ -20,6 +20,11 @@ run-name: "Mobile v2 Android build · ${{ inputs.mobile_branch }}${{ inputs.mobi
 # smaller machine; the first runs show what the timeouts need.
 
 on:
+  # TEMPORARY, remove before merge: runs the Detox build on this pull request, since a new workflow cannot be
+  # dispatched before it is on master. A pull request run builds mobile's main for the Detox APKs.
+  pull_request:
+    paths:
+      - .github/workflows/e2e-test-stack-mobile-v2-android-build.yml
   workflow_dispatch:
     inputs:
       mobile_branch:
@@ -58,7 +63,7 @@ jobs:
         id: commit
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ inputs.mobile_branch }}
+          BRANCH: ${{ inputs.mobile_branch || 'main' }}
           SHA: ${{ inputs.mobile_sha }}
         run: |
           set -euo pipefail
@@ -167,7 +172,7 @@ jobs:
   maestro:
     name: Build the Maestro APK
     needs: resolve
-    if: inputs.target != 'detox'
+    if: inputs.target == 'maestro' || inputs.target == 'both'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
