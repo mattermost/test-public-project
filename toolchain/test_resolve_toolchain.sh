@@ -64,6 +64,9 @@ if [[ -n "${FAKE_GRADLEW_FAIL_FIRST:-}" ]]; then
     runs_file="${FAKE_GRADLEW_RUNS_FILE}"
     echo run >> "${runs_file}"
     if [[ "$(wc -l < "${runs_file}" | tr -d ' ')" -le "${FAKE_GRADLEW_FAIL_FIRST}" ]]; then
+        if [[ -n "${FAKE_GRADLEW_DOWNLOAD_BEFORE_FAILING:-}" ]]; then
+            echo "Downloading https://services.gradle.org/distributions/gradle-9.9.4-all.zip"
+        fi
         echo "Exception in thread main: connection reset" >&2
         exit 1
     fi
@@ -106,7 +109,7 @@ new_case() {
     : > "${GRADLE_HOME}/bin/gradle"
     chmod +x "${GRADLE_HOME}/bin/gradle"
     export FAKE_GRADLEW_RUNS_FILE="${case_dir}/gradlew_runs"
-    unset FAKE_GRADLEW_FAIL_FIRST
+    unset FAKE_GRADLEW_FAIL_FIRST FAKE_GRADLEW_DOWNLOAD_BEFORE_FAILING
     export INSTALL_RETRY_DELAY=0
     export INSTALL_RETRIES=3
     export EXPECTATIONS_FILE="${script_dir}/toolchain-expectations.conf"
@@ -233,6 +236,13 @@ new_case
 export FAKE_GRADLEW_FAIL_FIRST=2
 run_resolver
 check "retries and succeeds" "0 image" "${status} $(output_value gradle_source)"
+
+echo "== Gradle wrapper downloads, fails, and the retry reuses the download"
+new_case
+export FAKE_GRADLEW_FAIL_FIRST=1
+export FAKE_GRADLEW_DOWNLOAD_BEFORE_FAILING=1
+run_resolver
+check "still reports the download" "0 downloaded true" "${status} $(output_value gradle_source) $(output_value toolchain_downloaded)"
 
 echo "== Gradle wrapper never starts"
 new_case

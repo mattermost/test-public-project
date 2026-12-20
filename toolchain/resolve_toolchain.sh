@@ -275,7 +275,7 @@ image_gradle_home() {
 # Gradle: seed the wrapper's distribution with the image's copy when the versions agree, then run the wrapper
 # (with retries) and see whether it still downloaded.
 resolve_gradle() {
-    local version home home_version dist_dir name attempt output
+    local version home home_version dist_dir name attempt output all_output=""
 
     version="$(wrapper_gradle_version)"
     if [[ -z "${version}" ]]; then
@@ -301,9 +301,13 @@ resolve_gradle() {
     fi
 
     for ((attempt = 1; attempt <= INSTALL_RETRIES; attempt++)); do
+        # An attempt that downloaded and then failed leaves the distribution for the next one to reuse, so a
+        # download is looked for in every attempt's output, not only the last.
         if output="$(cd "${GRADLE_PROJECT_DIR}" && ./gradlew --version 2>&1)"; then
+            all_output="${all_output}${output}"$'\n'
             break
         fi
+        all_output="${all_output}${output}"$'\n'
         echo "./gradlew --version failed on attempt ${attempt}: ${output}" >&2
         if ((attempt == INSTALL_RETRIES)); then
             fail "the Gradle wrapper could not start after ${INSTALL_RETRIES} attempts"
@@ -311,7 +315,7 @@ resolve_gradle() {
         sleep "${INSTALL_RETRY_DELAY}"
     done
 
-    if grep -q '^Downloading ' <<< "${output}"; then
+    if grep -q '^Downloading ' <<< "${all_output}"; then
         gradle_source="downloaded"
         downloaded=true
     else
