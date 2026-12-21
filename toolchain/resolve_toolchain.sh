@@ -14,6 +14,8 @@
 # directory is seeded with it, and ./gradlew --version then shows whether the wrapper still had to download.
 #
 # Environment:
+#   TOOLCHAIN_COMPONENTS what to resolve, default "ndk build-tools platform java node gradle"; a job that only runs a
+#                        prebuilt app asks for "node java". The expectations a component needs are the only ones required.
 #   EXPECTATIONS_FILE    expectations file, default .github/toolchain-expectations.conf; values already
 #                        set in the environment win over the file
 #   ANDROID_HOME         Android SDK root (ANDROID_SDK_ROOT is the fallback)
@@ -34,10 +36,24 @@ GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-REQUIRED_KEYS="JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
+COMPONENTS="${TOOLCHAIN_COMPONENTS:-ndk build-tools platform java node gradle}"
+REQUIRED_KEYS=""
 
 summary_rows=""
 downloaded=false
+
+want() {
+    [[ " ${COMPONENTS} " == *" $1 "* ]]
+}
+
+# The expectations the wanted components need.
+require_keys() {
+    want java && REQUIRED_KEYS="${REQUIRED_KEYS} JAVA_MAJOR"
+    want ndk && REQUIRED_KEYS="${REQUIRED_KEYS} NDK_MAJOR NDK_FALLBACK"
+    want build-tools && REQUIRED_KEYS="${REQUIRED_KEYS} BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK"
+    want platform && REQUIRED_KEYS="${REQUIRED_KEYS} PLATFORM_API"
+    return 0
+}
 
 fail() {
     echo "::error::resolve_toolchain: $*" >&2
@@ -349,18 +365,21 @@ write_summary() {
 }
 
 main() {
+    require_keys
     load_expectations
 
-    ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-    [[ -n "${ANDROID_HOME}" && -d "${ANDROID_HOME}" ]] || fail "ANDROID_HOME is not set to an existing directory"
-    SDKMANAGER="${SDKMANAGER:-${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager}"
+    if want ndk || want build-tools || want platform; then
+        ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+        [[ -n "${ANDROID_HOME}" && -d "${ANDROID_HOME}" ]] || fail "ANDROID_HOME is not set to an existing directory"
+        SDKMANAGER="${SDKMANAGER:-${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager}"
+    fi
 
-    resolve_ndk
-    resolve_build_tools
-    resolve_platform
-    resolve_java
-    resolve_node
-    resolve_gradle
+    want ndk && resolve_ndk
+    want build-tools && resolve_build_tools
+    want platform && resolve_platform
+    want java && resolve_java
+    want node && resolve_node
+    want gradle && resolve_gradle
 
     if [[ "${downloaded}" == "true" ]]; then
         echo "::warning::A toolchain was downloaded because the runner image does not ship the expected version. Review whether to bump the expected version, and test accordingly."
@@ -370,7 +389,7 @@ main() {
     write_log_table
     write_summary
 
-    echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, Java ${java_source}"
+    echo "Toolchain resolved: ${COMPONENTS}"
 }
 
 main "$@"
