@@ -56,7 +56,7 @@ on:
       android_api_level:
         description: "As mobile's template"
         type: string
-        default: "35"
+        default: "36"
       max_attempts:
         description: "As mobile's template"
         type: string
@@ -205,6 +205,15 @@ jobs:
 
       - name: ci/prepare-node-deps
         uses: ./.github/actions/prepare-node-deps
+
+      # mattermost-mobile's detox/.detoxrc.json names the emulator for its own API level (detox_pixel_8_api_35), while
+      # create_android_emulator.sh makes <avd name>_api_<level>; the config follows the level this lane runs.
+      - name: ci/detox-avd-name
+        run: |
+          set -euo pipefail
+          sed -i -E "s/(\"avdName\": *\")[^\"]*\"/\1${AVD_NAME}_api_${SDK_VERSION}\"/" detox/.detoxrc.json
+          grep -q "\"avdName\": \"${AVD_NAME}_api_${SDK_VERSION}\"" detox/.detoxrc.json
+          grep '"avdName"' detox/.detoxrc.json
 
       # test-public-project: this repository's copy of mobile's provisioning action, adapted to the stack, beside
       # mobile's checkout at the workspace root.
