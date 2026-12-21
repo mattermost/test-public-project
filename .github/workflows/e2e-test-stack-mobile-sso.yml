@@ -718,7 +718,7 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-sso-android.yml
     with:
       lane: ${{ inputs.lane }}
-      status_context: e2e-test/detox-android-sso-pixel-8-api-35
+      status_context: e2e-test/detox-android-sso-pixel-8-api-36
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ github.ref_name }}
       tsio_name: mobile-sso-detox-android

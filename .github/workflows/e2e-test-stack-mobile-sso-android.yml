@@ -94,7 +94,7 @@ on:
       android_api_level:
         description: "Android API level"
         type: string
-        default: "35"
+        default: "36"
     outputs:
       report-url:
         description: "Test System IO report for this lane"
@@ -399,6 +399,15 @@ jobs:
 
       - name: ci/prepare-node-deps
         uses: ./.github/actions/prepare-node-deps
+
+      # mattermost-mobile's detox/.detoxrc.json names the emulator for its own API level (detox_pixel_8_api_35), while
+      # create_android_emulator.sh makes <avd name>_api_<level>; the config follows the level this lane runs.
+      - name: ci/detox-avd-name
+        run: |
+          set -euo pipefail
+          sed -i -E "s/(\"avdName\": *\")[^\"]*\"/\1${AVD_NAME}_api_${SDK_VERSION}\"/" detox/.detoxrc.json
+          grep -q "\"avdName\": \"${AVD_NAME}_api_${SDK_VERSION}\"" detox/.detoxrc.json
+          grep '"avdName"' detox/.detoxrc.json
 
       - name: Install Dependencies
         timeout-minutes: 6

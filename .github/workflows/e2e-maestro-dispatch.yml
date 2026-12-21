@@ -103,11 +103,11 @@ on:
       android_avd_name:
         description: "Android AVD name — must match .detoxrc.json's android.emulator device.avdName"
         type: string
-        default: "detox_pixel_8_api_35"
+        default: "detox_pixel_8_api_36"
       android_api_level:
         description: "Android API level for the emulator system image"
         type: string
-        default: "35"
+        default: "36"
       ios_site_url:
         description: >-
           URL of the Mattermost test server for the iOS leg. Separate from
@@ -618,7 +618,7 @@ jobs:
             [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 2
           done
-          sleep 30 # API 35 emulators take longer to stabilize the instrumentation layer
+          sleep 30 # newer API emulators take longer to stabilize the instrumentation layer
 
       # Release build — single APK, no androidTest counterpart (Maestro
       # doesn't use Espresso instrumentation).

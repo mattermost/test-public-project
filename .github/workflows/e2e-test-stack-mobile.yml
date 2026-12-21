@@ -122,7 +122,7 @@ jobs:
           # The device each platform's template runs on.
           case "$name" in
             ios-build-simulator-*) platform=ios; build_job=build-ios-simulator; device_name="iPhone 17 Pro"; device_os_version="iOS 26.2" ;;
-            android-build-files-*) platform=android; build_job=build-android-apk; device_name="detox_pixel_8"; device_os_version="35" ;;
+            android-build-files-*) platform=android; build_job=build-android-apk; device_name="detox_pixel_8"; device_os_version="36" ;;
             *) platform="" ;;
           esac
           if [ -z "$platform" ] || [ "$artifact_run" != "$run_id" ]; then

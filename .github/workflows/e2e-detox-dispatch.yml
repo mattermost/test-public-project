@@ -79,11 +79,11 @@ on:
       android_avd_name:
         description: "Android AVD name — must match .detoxrc.json's android.emulator device.avdName"
         type: string
-        default: "detox_pixel_8_api_35"
+        default: "detox_pixel_8_api_36"
       android_api_level:
         description: "Android API level for the emulator system image"
         type: string
-        default: "35"
+        default: "36"
       site_1_url:
         description: "URL of test server 1 (used by both iOS and Android workers)"
         type: string
@@ -844,7 +844,19 @@ jobs:
             [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
             sleep 2
           done
-          sleep 30 # API 35 emulators take longer to stabilize the instrumentation layer
+          sleep 30 # newer API emulators take longer to stabilize the instrumentation layer
+
+      # mattermost-mobile's detox/.detoxrc.json names the emulator for its own API level (detox_pixel_8_api_35); the AVD
+      # created above is the input's, so the config follows it.
+      - name: ci/detox-avd-name
+        working-directory: mm
+        env:
+          AVD_NAME: ${{ inputs.android_avd_name }}
+        run: |
+          set -euo pipefail
+          sed -i -E "s/(\"avdName\": *\")[^\"]*\"/\1${AVD_NAME}\"/" detox/.detoxrc.json
+          grep -q "\"avdName\": \"${AVD_NAME}\"" detox/.detoxrc.json
+          grep '"avdName"' detox/.detoxrc.json
 
       - name: ci/install-android-apks
         run: |
