@@ -32,7 +32,7 @@ runs:
           # The commit may pin an exact version (24.15.0), which the image's tool-cache usually does not have. The major
           # is what is expected, so .nvmrc becomes the major: setup-node, and mobile's prepare-node-deps after it, then
           # use the cached 24.x.
-          major="$(sed -nE 's/^v?([0-9]+).*/\1/p' "${NVMRC}" | head -n 1)"
+          major="$(sed -nE 's/^[[:space:]]*v?([0-9]+).*/\1/p' "${NVMRC}" | head -n 1)"
           if [[ -z "${major}" ]]; then
             echo "::error::${NVMRC} has no Node version"
             exit 1
