@@ -6,7 +6,6 @@
 # <BUILD_TOOLS_VERSION>.x, platform android-<PLATFORM_API> and JAVA_HOME_<JAVA_MAJOR>_X64. Only when the
 # image lacks one of them is the fallback installed (sdkmanager, with retries), and that is flagged in the
 # job summary, a warning annotation and the step outputs so someone can review the expected versions.
-# A runner image that is not IMAGE_OS_EXPECTED is flagged the same way. Neither case fails the build.
 #
 # Node and Gradle are read from the files the build already reads (.nvmrc and gradle-wrapper.properties), so
 # there is no second copy of their versions. Node is checked against the runner's tool-cache, which setup-node
@@ -35,7 +34,7 @@ GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-REQUIRED_KEYS="IMAGE_OS_EXPECTED JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
+REQUIRED_KEYS="JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
 
 summary_rows=""
 downloaded=false
@@ -326,49 +325,23 @@ resolve_gradle() {
     add_row "Gradle" "${version} (wrapper)" "${version}" "${gradle_source}"
 }
 
-detect_image_os() {
-    local os_id os_version
-
-    if [[ -n "${ImageOS:-}" ]]; then
-        printf '%s' "${ImageOS}"
-    elif [[ -r /etc/os-release ]]; then
-        # shellcheck disable=SC1091 # os-release is a plain KEY=value file
-        os_id="$(. /etc/os-release && printf '%s' "${ID:-unknown}")"
-        # shellcheck disable=SC1091 # os-release is a plain KEY=value file
-        os_version="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
-        printf '%s%s' "${os_id}" "${os_version%%.*}"
-    else
-        printf 'unknown'
-    fi
-}
-
 # The same table as the job summary, in the log, where the summary is not readable from the API or a log search.
 write_log_table() {
-    local image_os="$1"
-
     echo "::group::Toolchain summary"
-    echo "Runner image: ${image_os}${ImageVersion:+ (version ${ImageVersion})}, expected ${IMAGE_OS_EXPECTED}"
     echo "| Toolchain | Expected | Used | Source |"
     printf '%s' "${summary_rows}"
     echo "::endgroup::"
 }
 
 write_summary() {
-    local image_os="$1" drift="$2"
-
     [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
     {
         echo "### Android toolchain"
-        echo
-        echo "Runner image: \`${image_os}\` ${ImageVersion:+(version \`${ImageVersion}\`)}, expected \`${IMAGE_OS_EXPECTED}\`"
         echo
         echo "| Toolchain | Expected | Used | Source |"
         echo "|---|---|---|---|"
         printf '%s' "${summary_rows}"
         echo
-        if [[ "${drift}" == "true" ]]; then
-            echo "> **Runner image changed** from \`${IMAGE_OS_EXPECTED}\` to \`${image_os}\`. Review the expected toolchain versions and test."
-        fi
         if [[ "${downloaded}" == "true" ]]; then
             echo "> **Something was downloaded** because the image does not ship the expected version. Review whether the expected version should be bumped, and test accordingly."
         fi
@@ -376,8 +349,6 @@ write_summary() {
 }
 
 main() {
-    local image_os drift=false
-
     load_expectations
 
     ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -391,22 +362,15 @@ main() {
     resolve_node
     resolve_gradle
 
-    image_os="$(detect_image_os)"
-    if [[ "${image_os}" != "${IMAGE_OS_EXPECTED}" ]]; then
-        drift=true
-        echo "::warning::Runner image is ${image_os}, expected ${IMAGE_OS_EXPECTED}. Review the expected toolchain versions and test."
-    fi
     if [[ "${downloaded}" == "true" ]]; then
         echo "::warning::A toolchain was downloaded because the runner image does not ship the expected version. Review whether to bump the expected version, and test accordingly."
     fi
 
-    emit_output image_os "${image_os}"
-    emit_output image_drift "${drift}"
     emit_output toolchain_downloaded "${downloaded}"
-    write_log_table "${image_os}"
-    write_summary "${image_os}" "${drift}"
+    write_log_table
+    write_summary
 
-    echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, Java ${java_source}, image ${image_os}"
+    echo "Toolchain: NDK ${ndk_version} (${ndk_source}), build-tools ${build_tools_version} (${build_tools_source}), platform ${platform_source}, Java ${java_source}"
 }
 
 main "$@"

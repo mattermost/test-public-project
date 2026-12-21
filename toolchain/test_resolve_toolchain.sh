@@ -96,8 +96,7 @@ new_case() {
     export SDKMANAGER="${work}/sdkmanager"
     export FAKE_CALLS_FILE="${case_dir}/sdkmanager_calls"
     : > "${FAKE_CALLS_FILE}"
-    unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API JAVA_MAJOR IMAGE_OS_EXPECTED
-    export ImageOS=ubuntu26
+    unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API JAVA_MAJOR
     # Node 26 cached on the runner and wanted by .nvmrc; Gradle 9.9.4 on the image and in the wrapper.
     export RUNNER_TOOL_CACHE="${case_dir}/toolcache"
     mkdir -p "${RUNNER_TOOL_CACHE}/node/26.15.0"
@@ -151,7 +150,6 @@ check "prints the table to the log" "1" "$(grep -c '^| NDK | 27.x | 27.3.1375072
 check "uses the image Java" "image" "$(output_value java_source)"
 check "downloads nothing" 0 "$(calls)"
 check "flags no download" "false" "$(output_value toolchain_downloaded)"
-check "flags no drift" "false" "$(output_value image_drift)"
 check "hands the NDK to Gradle" "1" "$(grep -c '^ORG_GRADLE_PROJECT_ndkVersion=27.3.13750724$' "${GITHUB_ENV}")"
 check "hands the build-tools to Gradle" "1" "$(grep -c '^ORG_GRADLE_PROJECT_buildToolsVersion=36.1.0$' "${GITHUB_ENV}")"
 check "selects the image JDK" "1" "$(grep -c "^JAVA_HOME=${!java_var}\$" "${GITHUB_ENV}")"
@@ -274,15 +272,6 @@ new_case
 echo 'lts/*' > "${NVMRC_FILE}"
 run_resolver
 check "an alias is not checked and not flagged" "unchecked false" "$(output_value node_source) $(output_value toolchain_downloaded)"
-
-echo "== different runner image"
-new_case
-export ImageOS=ubuntu99
-run_resolver
-check "does not fail" 0 "${status}"
-check "flags the drift" "true $(printf 'ubuntu99')" "$(output_value image_drift) $(output_value image_os)"
-check "warns in the log" "1" "$(grep -c '^::warning::Runner image is ubuntu99, expected ubuntu26' "${case_dir}/log")"
-check "does not count as a download" "false" "$(output_value toolchain_downloaded)"
 
 echo "== environment overrides the expectations file"
 new_case

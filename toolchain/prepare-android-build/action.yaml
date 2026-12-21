@@ -25,9 +25,6 @@ outputs:
   toolchain-downloaded:
     description: "'true' when the runner image lacked an expected toolchain and the fallback was downloaded"
     value: ${{ steps.toolchain.outputs.toolchain_downloaded }}
-  image-drift:
-    description: "'true' when the runner image is not the one the expectations were written for"
-    value: ${{ steps.toolchain.outputs.image_drift }}
 
 runs:
   using: composite
