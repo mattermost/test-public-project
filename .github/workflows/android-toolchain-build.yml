@@ -78,6 +78,9 @@ jobs:
       - name: Resolver unit tests
         run: toolchain/test_resolve_toolchain.sh
 
+      - name: Emulator SDK unit tests
+        run: toolchain/test_ensure_emulator_sdk.sh
+
   build:
     needs: resolver-tests
     runs-on: ubuntu-latest
