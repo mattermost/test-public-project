@@ -14,7 +14,8 @@
 # directory is seeded with it, and ./gradlew --version then shows whether the wrapper still had to download.
 #
 # Environment:
-#   TOOLCHAIN_COMPONENTS what to resolve, default "ndk build-tools platform java node gradle"; a job that only runs a
+#   TOOLCHAIN_COMPONENTS what to resolve, default "ndk build-tools platform java node ruby" (gradle is expected to
+#                        download and is only resolved when asked for); a job that only runs a
 #                        prebuilt app asks for "node java". The expectations a component needs are the only ones required.
 #   EXPECTATIONS_FILE    expectations file, default .github/toolchain-expectations.conf; values already
 #                        set in the environment win over the file
@@ -42,7 +43,7 @@ GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-COMPONENTS="${TOOLCHAIN_COMPONENTS:-ndk build-tools platform java node ruby gradle}"
+COMPONENTS="${TOOLCHAIN_COMPONENTS:-ndk build-tools platform java node ruby}"
 REQUIRED_KEYS=""
 
 summary_rows=""

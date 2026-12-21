@@ -116,6 +116,8 @@ new_case() {
     chmod +x "${GRADLE_HOME}/bin/gradle"
     export FAKE_GRADLEW_RUNS_FILE="${case_dir}/gradlew_runs"
     unset FAKE_GRADLEW_FAIL_FIRST FAKE_GRADLEW_DOWNLOAD_BEFORE_FAILING
+    # Gradle is not in the default components; the cases that exercise it ask for it.
+    export TOOLCHAIN_COMPONENTS="ndk build-tools platform java node ruby gradle"
     export INSTALL_RETRY_DELAY=0
     export INSTALL_RETRIES=3
     export EXPECTATIONS_FILE="${script_dir}/toolchain-expectations.conf"
@@ -222,6 +224,15 @@ new_case
 export JAVA_MAJOR=99
 run_resolver
 check "asks for setup-java for the expected major, not the default" "downloaded 99" "$(output_value java_source) $(output_value java_major)"
+
+echo "== Gradle is left out by default"
+new_case
+unset TOOLCHAIN_COMPONENTS
+export FAKE_GRADLEW_FAIL_FIRST=99
+run_resolver
+check "does not run the wrapper, so a failing one does not matter" "0" "${status}"
+check "reports no Gradle source" "" "$(output_value gradle_source)"
+unset FAKE_GRADLEW_FAIL_FIRST
 
 echo "== Gradle on the image is the wrapper's version"
 new_case

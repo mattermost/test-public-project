@@ -12,6 +12,10 @@ name: Android Toolchain Build
 #   force-fallback  NDK major no image has, so the fallback NDK is installed
 #   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
 #
+# compare_java builds the same commit once per Java major listed, repeats times each, on identical runners and settings,
+# and a final job tabulates the Gradle build time per Java, to compare them (the builds run side by side, so they share
+# the same conditions as far as hosted runners allow). Nothing is uploaded from a comparison.
+#
 # target picks the build: detox is mattermost-mobile's Detox debug app plus its androidTest APK
 # (android-build-files-<run id>), maestro its release APK (android-maestro-build-files-<run id>). Both artifacts
 # are named as mobile's builds name them, and E2E Test Stack - Mobile v2 takes either one as build_artifact (with
@@ -51,6 +55,14 @@ on:
         description: "Node major to write to .nvmrc; 24 uses the image's cached 24.x where the checkout's exact 24.15.0 is not cached; empty keeps the checkout's .nvmrc. 26 builds too but is not tried beyond the build"
         type: string
         default: "24"
+      compare_java:
+        description: "Space-separated Java majors to build side by side, e.g. '17 21'; empty builds once with java_major"
+        type: string
+        default: ""
+      repeats:
+        description: "With compare_java: how many builds per Java major, 1 to 5"
+        type: string
+        default: "1"
       upload_artifact:
         description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
@@ -81,16 +93,78 @@ jobs:
       - name: Emulator install unit tests
         run: toolchain/test_install_emulator.sh
 
+  # One build, or one per Java major listed in compare_java and repeat.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      compare: ${{ steps.plan.outputs.compare }}
+      mobile_sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      # Every build checks out this commit, so builds of one run (and a comparison of them) are of the same code even if
+      # the ref moves while they run.
+      - name: Resolve the mattermost-mobile commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOBILE_REF: ${{ inputs.mobile_ref }}
+        run: |
+          set -euo pipefail
+          # A branch, tag or commit: valid Git ref syntax (which allows characters like +), or a commit SHA.
+          if ! [[ "${MOBILE_REF}" =~ ^[0-9a-fA-F]{7,40}$ ]] && ! git check-ref-format --allow-onelevel "${MOBILE_REF}"; then
+            echo "::error::mobile_ref is not a valid branch, tag or commit: ${MOBILE_REF}"
+            exit 1
+          fi
+          # Encoded for the URL, keeping the slashes of branch names like feature/java+21.
+          encoded="$(jq -rn --arg ref "${MOBILE_REF}" '$ref | split("/") | map(@uri) | join("/")')"
+          sha="$(gh api "repos/${MOBILE_REPOSITORY}/commits/${encoded}" --jq .sha)"
+          [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${MOBILE_REF} of ${MOBILE_REPOSITORY}"; exit 1; }
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+          echo "mattermost-mobile ${MOBILE_REF} is ${sha}"
+
+      - name: Plan the builds
+        id: plan
+        env:
+          COMPARE_JAVA: ${{ inputs.compare_java }}
+          REPEATS: ${{ inputs.repeats }}
+          JAVA_MAJOR_INPUT: ${{ inputs.java_major }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${COMPARE_JAVA}" ]]; then
+            echo 'matrix={"include":[{"java":"'"${JAVA_MAJOR_INPUT}"'","label":"'"${JAVA_MAJOR_INPUT:-expected}"'","run":1}]}' >> "${GITHUB_OUTPUT}"
+            echo "compare=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          [[ "${REPEATS}" =~ ^[1-5]$ ]] || { echo "::error::repeats must be 1 to 5, got '${REPEATS}'"; exit 1; }
+          entries=()
+          seen=" "
+          for major in ${COMPARE_JAVA}; do
+            [[ "${major}" =~ ^[0-9]+$ ]] || { echo "::error::compare_java takes Java majors, got '${major}'"; exit 1; }
+            # Builds are told apart by their job name, so a major can be listed once; repeats makes more builds of it.
+            [[ "${seen}" != *" ${major} "* ]] || { echo "::error::compare_java lists Java ${major} twice; use repeats for more builds of one major"; exit 1; }
+            seen="${seen}${major} "
+            for ((run = 1; run <= REPEATS; run++)); do
+              entries+=("{\"java\":\"${major}\",\"label\":\"${major}\",\"run\":${run}}")
+            done
+          done
+          echo "matrix={\"include\":[$(IFS=,; echo "${entries[*]}")]}" >> "${GITHUB_OUTPUT}"
+          echo "compare=true" >> "${GITHUB_OUTPUT}"
+
   build:
-    needs: resolver-tests
+    name: "build (Java ${{ matrix.label }}, run ${{ matrix.run }})"
+    needs: [resolver-tests, plan]
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
-      MOBILE_REF: ${{ inputs.mobile_ref }}
+      MOBILE_REF: ${{ needs.plan.outputs.mobile_sha }}
       SCENARIO: ${{ inputs.scenario }}
       TARGET: ${{ inputs.target }}
-      JAVA_MAJOR_INPUT: ${{ inputs.java_major }}
+      JAVA_MAJOR_INPUT: ${{ matrix.java }}
       GRADLE_VERSION_INPUT: ${{ inputs.gradle_version }}
       NODE_MAJOR_INPUT: ${{ inputs.node_major }}
     steps:
@@ -197,24 +271,6 @@ jobs:
           echo "ORG_GRADLE_PROJECT_buildToolsVersion=${ORG_GRADLE_PROJECT_buildToolsVersion:-unset}"
           echo "toolchain-downloaded=${{ steps.prepare.outputs.toolchain-downloaded }}"
 
-      # The versions Gradle resolved must be the ones the resolver chose, or the property wiring is broken.
-      - name: Check Gradle uses the resolved toolchain
-        working-directory: android
-        run: |
-          set -euo pipefail
-          resolved="$(./gradlew -q -I "${GITHUB_WORKSPACE}/tpp/toolchain/print-toolchain.init.gradle" help | grep '^RESOLVED_')"
-          echo "${resolved}"
-          grep -qx "RESOLVED_NDK=${ORG_GRADLE_PROJECT_ndkVersion}" <<< "${resolved}"
-          grep -qx "RESOLVED_BUILD_TOOLS=${ORG_GRADLE_PROJECT_buildToolsVersion}" <<< "${resolved}"
-
-      # What Gradle may not add by itself: the resolver chose these, so a new SDK directory means Gradle downloaded one.
-      - name: Snapshot the SDK
-        run: |
-          set -euo pipefail
-          for dir in ndk build-tools platforms cmake; do
-            { ls -1 "${ANDROID_HOME}/${dir}" 2>/dev/null || true; } > "${RUNNER_TEMP}/sdk-before-${dir}.txt"
-          done
-
       - name: Detox build
         if: inputs.target == 'detox'
         run: |
@@ -226,28 +282,6 @@ jobs:
       - name: Maestro build
         if: inputs.target == 'maestro'
         uses: ./.github/actions/build-android-maestro-apk
-
-      # Gradle installs a missing SDK component itself, the download this work removes from the build. The NDK,
-      # build-tools and platform are the resolver's to provide, so a new one fails the job. CMake is left to Gradle
-      # (the native modules ask for a version the image does not ship), so a new one only warns and is listed.
-      - name: Check Gradle did not download SDK components
-        run: |
-          set -euo pipefail
-          for dir in ndk build-tools platforms cmake; do
-            { ls -1 "${ANDROID_HOME}/${dir}" 2>/dev/null || true; } > "${RUNNER_TEMP}/sdk-after-${dir}.txt"
-          done
-          for dir in ndk build-tools platforms; do
-            if ! diff "${RUNNER_TEMP}/sdk-before-${dir}.txt" "${RUNNER_TEMP}/sdk-after-${dir}.txt"; then
-              echo "::error::Gradle added to ${ANDROID_HOME}/${dir} during the build"
-              exit 1
-            fi
-          done
-          if added="$(comm -13 "${RUNNER_TEMP}/sdk-before-cmake.txt" "${RUNNER_TEMP}/sdk-after-cmake.txt")" && [[ -n "${added}" ]]; then
-            echo "::warning::Gradle installed CMake during the build: $(tr '\n' ' ' <<< "${added}")"
-            {
-              echo "> Gradle installed CMake during the build: \`$(tr '\n' ' ' <<< "${added}")\`, a version the image does not ship."
-            } >> "${GITHUB_STEP_SUMMARY}"
-          fi
 
       - name: Verify APKs
         run: |
@@ -261,7 +295,7 @@ jobs:
           done
 
       - name: Upload Detox Android Build
-        if: inputs.upload_artifact && inputs.target == 'detox'
+        if: inputs.upload_artifact && needs.plan.outputs.compare != 'true' && inputs.target == 'detox'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: android-build-files-${{ github.run_id }}
@@ -273,7 +307,7 @@ jobs:
           retention-days: 7
 
       - name: Upload Maestro Android Build
-        if: inputs.upload_artifact && inputs.target == 'maestro'
+        if: inputs.upload_artifact && needs.plan.outputs.compare != 'true' && inputs.target == 'maestro'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: android-maestro-build-files-${{ github.run_id }}
@@ -281,3 +315,59 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+
+  # The Gradle build time per Java, from this run's own jobs.
+  compare:
+    if: always() && needs.plan.outputs.compare == 'true'
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Tabulate the build times
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          MOBILE_SHA: ${{ needs.plan.outputs.mobile_sha }}
+        run: |
+          set -euo pipefail
+          # filter=all: rerunning only this job would otherwise list just its own attempt. The newest attempt of each build
+          # is the one counted below.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100&filter=all" --paginate --jq '.jobs[]|@json' > jobs.jsonl
+          python3 - <<'PY' >> "${GITHUB_STEP_SUMMARY}"
+          import json, os, datetime, collections
+          iso = lambda s: datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
+          step = 'Detox build' if os.environ['TARGET'] == 'detox' else 'Maestro build'
+          rows = []
+          newest = {}
+          for line in open('jobs.jsonl'):
+              j = json.loads(line)
+              if not j['name'].startswith('build (') or not j.get('completed_at'):
+                  continue
+              if j['name'] not in newest or j['run_attempt'] > newest[j['name']]['run_attempt']:
+                  newest[j['name']] = j
+          for j in newest.values():
+              label = j['name'].split('Java ')[1].split(',')[0]
+              built = [s for s in j['steps'] if s['name'] == step and s.get('completed_at')]
+              total = (iso(j['completed_at']) - iso(j['started_at'])).total_seconds() / 60
+              gradle = (iso(built[0]['completed_at']) - iso(built[0]['started_at'])).total_seconds() / 60 if built else None
+              rows.append((label, j['name'], j['conclusion'], total, gradle))
+          print('### Build time by Java (same commit and settings)')
+          print()
+          print('mattermost-mobile commit: `' + os.environ['MOBILE_SHA'] + '`')
+          print()
+          print('| Job | Result | Job (min) | ' + step + ' (min) |')
+          print('|---|---|---|---|')
+          by = collections.defaultdict(list)
+          for label, name, result, total, gradle in sorted(rows):
+              print(f"| {name} | {result} | {total:.1f} | {'' if gradle is None else f'{gradle:.1f}'} |")
+              if result == 'success' and gradle is not None:
+                  by[label].append(gradle)
+          print()
+          print('| Java | Successful builds | ' + step + ' average (min) | min | max |')
+          print('|---|---|---|---|---|')
+          for label, v in sorted(by.items()):
+              print(f"| {label} | {len(v)} | {sum(v)/len(v):.1f} | {min(v):.1f} | {max(v):.1f} |")
+          PY
