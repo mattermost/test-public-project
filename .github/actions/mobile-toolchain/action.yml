@@ -29,7 +29,8 @@ runs:
         set -euo pipefail
         toolchain="${GITHUB_ACTION_PATH}/../../../toolchain"
         # The commit may pin exact versions (Node 24.15.0) that the image's tool-cache usually does not have: the resolver
-        # rewrites .nvmrc to the major, so setup-node, and mobile's prepare-node-deps after it, use the cached 24.x. A
+        # rewrites .nvmrc to the major where the image has it, so setup-node, and mobile's prepare-node-deps after it, use the
+        # cached 24.x (without it the pin stays and is downloaded). A
         # specification that is not a version (lts/*) is left for setup-node, and the Node row is reported as unchecked.
         EXPECTATIONS_FILE="${toolchain}/toolchain-expectations.conf" \
           NVMRC_FILE="${NVMRC}" \

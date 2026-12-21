@@ -22,8 +22,9 @@
 #   SDKMANAGER           sdkmanager to install with, default $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 #   NVMRC_FILE           Node version file, default .nvmrc
 #   RUBY_VERSION_FILE    Ruby version file, default .ruby-version
-#   REWRITE_VERSION_FILES  when set, .nvmrc is rewritten to its Node major and .ruby-version to its Ruby minor, so
-#                        setup-node and setup-ruby use the image's cached version instead of downloading the exact patch
+#   REWRITE_VERSION_FILES  when set, .nvmrc is rewritten to its Node major and .ruby-version to its Ruby minor where the
+#                        tool-cache has it, so setup-node and setup-ruby use the image's cached version instead of
+#                        downloading the exact patch; where it does not, the pin stays and that exact version is downloaded
 #   RUNNER_TOOL_CACHE    the runner's tool-cache, default /opt/hostedtoolcache
 #   GRADLE_PROJECT_DIR   directory with gradlew, default android
 #   GRADLE_USER_HOME     where the wrapper keeps distributions, default ~/.gradle
@@ -227,16 +228,17 @@ resolve_node() {
     local wanted cache found major
 
     [[ -f "${NVMRC_FILE}" ]] || { node_source="unchecked"; add_row "Node" "no ${NVMRC_FILE}" "-" "unchecked"; emit_output node_source "${node_source}"; return 0; }
+    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node"
     if [[ -n "${REWRITE_VERSION_FILES}" ]]; then
-        # An exact pin (24.15.0) becomes its major; a specification that is not a version (lts/*) is left alone.
+        # An exact pin (24.15.0) becomes its major, but only when the tool-cache has that major: otherwise the pin stays
+        # and setup-node downloads exactly it. A specification that is not a version (lts/*) is left alone.
         major="$(sed -nE 's/^[[:space:]]*v?([0-9]+).*/\1/p' "${NVMRC_FILE}" | head -n 1)"
-        if [[ -n "${major}" ]]; then
+        if [[ -n "${major}" && -n "$(find_installed "${cache}" "${major}")" ]]; then
             echo "${major}" > "${NVMRC_FILE}"
         fi
     fi
     wanted="$(tr -d '[:space:]' < "${NVMRC_FILE}")"
     wanted="${wanted#v}"
-    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node"
 
     if [[ "${wanted}" =~ ^[0-9]+$ ]]; then
         found="$(find_installed "${cache}" "${wanted}")"
@@ -276,13 +278,13 @@ resolve_ruby() {
         emit_output ruby_source "${ruby_source}"
         return 0
     fi
-    if [[ -n "${REWRITE_VERSION_FILES}" ]]; then
-        echo "${minor}" > "${RUBY_VERSION_FILE}"
-    fi
-
     cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Ruby"
     found="$(find_installed "${cache}" "${minor}")"
     if [[ -n "${found}" ]]; then
+        # Only a cached minor changes the file: on a miss the exact pin stays and setup-ruby downloads exactly it.
+        if [[ -n "${REWRITE_VERSION_FILES}" ]]; then
+            echo "${minor}" > "${RUBY_VERSION_FILE}"
+        fi
         ruby_source="image"
         add_row "Ruby" "${minor}.x" "${found}" "image"
     else

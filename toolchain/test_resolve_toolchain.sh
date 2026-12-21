@@ -289,6 +289,16 @@ echo 'lts/*' > "${NVMRC_FILE}"
 run_resolver
 check "a Node alias is left as it was" "lts/*" "$(cat "${NVMRC_FILE}")"
 
+echo "== Rewriting keeps the exact pin when the tool-cache lacks the version"
+new_case
+export REWRITE_VERSION_FILES=1
+echo 3.5.1 > "${RUBY_VERSION_FILE}"
+echo 28.1.0 > "${NVMRC_FILE}"
+run_resolver
+check ".ruby-version keeps its patch" "3.5.1" "$(cat "${RUBY_VERSION_FILE}")"
+check ".nvmrc keeps its patch" "28.1.0" "$(cat "${NVMRC_FILE}")"
+check "both are flagged as downloads" "downloaded downloaded true" "$(output_value ruby_source) $(output_value node_source) $(output_value toolchain_downloaded)"
+
 echo "== Node"
 new_case
 run_resolver
