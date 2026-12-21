@@ -8,7 +8,7 @@ description: >-
 
 inputs:
   components:
-    description: "Space-separated parts to resolve: node, java"
+    description: "Space-separated parts to resolve: node, java, ruby"
     required: false
     default: "node java"
   nvmrc:
@@ -28,18 +28,13 @@ runs:
       run: |
         set -euo pipefail
         toolchain="${GITHUB_ACTION_PATH}/../../../toolchain"
-        if [[ " ${COMPONENTS} " == *" node "* ]]; then
-          # The commit may pin an exact version (24.15.0), which the image's tool-cache usually does not have. The major
-          # is what is expected, so .nvmrc becomes the major: setup-node, and mobile's prepare-node-deps after it, then
-          # use the cached 24.x. A specification that is not a version (lts/*) is left for setup-node, which accepts it, and
-          # the resolver reports the Node row as unchecked.
-          major="$(sed -nE 's/^[[:space:]]*v?([0-9]+).*/\1/p' "${NVMRC}" | head -n 1)"
-          if [[ -n "${major}" ]]; then
-            echo "${major}" > "${NVMRC}"
-          fi
-        fi
+        # The commit may pin exact versions (Node 24.15.0) that the image's tool-cache usually does not have: the resolver
+        # rewrites .nvmrc to the major where the image has it, so setup-node, and mobile's prepare-node-deps after it, use the
+        # cached 24.x (without it the pin stays and is downloaded). A
+        # specification that is not a version (lts/*) is left for setup-node, and the Node row is reported as unchecked.
         EXPECTATIONS_FILE="${toolchain}/toolchain-expectations.conf" \
           NVMRC_FILE="${NVMRC}" \
+          REWRITE_VERSION_FILES=1 \
           TOOLCHAIN_COMPONENTS="${COMPONENTS}" \
           "${toolchain}/resolve_toolchain.sh"
 

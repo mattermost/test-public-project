@@ -37,6 +37,7 @@ runs:
       shell: bash
       env:
         EXPECTATIONS_FILE: ${{ inputs.expectations-file }}
+        REWRITE_VERSION_FILES: "1"
       run: ./scripts/resolve_toolchain.sh
 
     - name: ci/prepare-mobile-build
