@@ -11,7 +11,6 @@ name: Android Toolchain Build
 #   normal          expectations as in toolchain/toolchain-expectations.conf
 #   force-fallback  NDK major no image has, so the fallback NDK is installed
 #   bad-download    the same, with an sdkmanager that fails its first two installs, to exercise the retries
-#   image-drift     an expected runner image the runner is not, so the drift flag shows
 #
 # target picks the build: detox is mattermost-mobile's Detox debug app plus its androidTest APK
 # (android-build-files-<run id>), maestro its release APK (android-maestro-build-files-<run id>). Both artifacts
@@ -40,7 +39,6 @@ on:
           - normal
           - force-fallback
           - bad-download
-          - image-drift
       java_major:
         description: "JDK major to select from the image (JAVA_HOME_<major>_X64); empty uses toolchain-expectations.conf. 25 fails the native configure step with the AGP React Native pins"
         type: string
@@ -93,11 +91,9 @@ jobs:
       GRADLE_VERSION_INPUT: ${{ inputs.gradle_version }}
       NODE_MAJOR_INPUT: ${{ inputs.node_major }}
     steps:
-      - name: Runner image
+      - name: Runner
         run: |
-          echo "ImageOS=${ImageOS:-unset} ImageVersion=${ImageVersion:-unset}"
           echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-unset}"
-          grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release
           echo "cores: $(nproc), memory: $(free -h | awk '/^Mem:/ {print $2}'), disk free: $(df -h / | awk 'NR==2 {print $4}')"
           ls "${ANDROID_HOME}/ndk" "${ANDROID_HOME}/build-tools" || true
           gradle --version | grep -E '^Gradle' || true
@@ -170,9 +166,6 @@ jobs:
                 echo "NDK_FALLBACK=27.1.12297006"
               } >> "${GITHUB_ENV}"
               ;;
-            image-drift)
-              echo "IMAGE_OS_EXPECTED=ubuntu99" >> "${GITHUB_ENV}"
-              ;;
             *)
               echo "::error::Unknown scenario ${SCENARIO}"
               exit 1
@@ -199,7 +192,7 @@ jobs:
           node --version
           echo "ORG_GRADLE_PROJECT_ndkVersion=${ORG_GRADLE_PROJECT_ndkVersion:-unset}"
           echo "ORG_GRADLE_PROJECT_buildToolsVersion=${ORG_GRADLE_PROJECT_buildToolsVersion:-unset}"
-          echo "toolchain-downloaded=${{ steps.prepare.outputs.toolchain-downloaded }} image-drift=${{ steps.prepare.outputs.image-drift }}"
+          echo "toolchain-downloaded=${{ steps.prepare.outputs.toolchain-downloaded }}"
 
       # The versions Gradle resolved must be the ones the resolver chose, or the property wiring is broken.
       - name: Check Gradle uses the resolved toolchain
