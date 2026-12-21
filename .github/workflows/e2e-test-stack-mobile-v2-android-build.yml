@@ -20,11 +20,6 @@ run-name: "Mobile v2 Android build · ${{ inputs.mobile_branch }}${{ inputs.mobi
 # smaller machine; the first runs show what the timeouts need.
 
 on:
-  # TEMPORARY, remove before merge: runs the Detox build on this pull request, since a new workflow cannot be
-  # dispatched before it is on master. A pull request run builds mobile's main for the Detox APKs.
-  pull_request:
-    paths:
-      - .github/workflows/e2e-test-stack-mobile-v2-android-build.yml
   workflow_dispatch:
     inputs:
       mobile_branch:
@@ -109,6 +104,12 @@ jobs:
           repository: ${{ env.MOBILE_REPOSITORY }}
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+
+      # The commit the artifact is built from, in a line E2E Test Stack - Mobile v2 reads (ci/resolve-artifact) to check
+      # that the build_sha a lane is given is that commit.
+      - name: ci/record-built-commit
+        run: |
+          echo "Built mattermost-mobile commit: $(git rev-parse HEAD)"
 
       # Mobile's own preparation: node dependencies, JDK 17 (Temurin) and jetify. Unsigned, no Intune.
       - name: ci/prepare-android-build
@@ -244,6 +245,12 @@ jobs:
           repository: ${{ env.MOBILE_REPOSITORY }}
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+
+      # The commit the artifact is built from, in a line E2E Test Stack - Mobile v2 reads (ci/resolve-artifact) to check
+      # that the build_sha a lane is given is that commit.
+      - name: ci/record-built-commit
+        run: |
+          echo "Built mattermost-mobile commit: $(git rev-parse HEAD)"
 
       - name: ci/prepare-android-build
         uses: ./.github/actions/prepare-android-build

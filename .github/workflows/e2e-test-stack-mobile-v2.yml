@@ -247,6 +247,36 @@ jobs:
               echo "::error::run ${run_id} is ${workflow} (${path}, ${conclusion}) of ${head_repo}, not a successful ${own_workflow} run of ${GITHUB_REPOSITORY}"
               exit 1
             fi
+            # An Android build records the commit it was built from in its log (ci/record-built-commit). build_sha has to
+            # be that commit: otherwise a caller could run the APK of one commit and report another as its build commit,
+            # and the lane's check of the app files, which compares build_sha with the tested commit, would pass.
+            if [ "$own_platform" = android ]; then
+              case "$own_app" in
+                android-detox) build_job='Build the Detox APKs' ;;
+                *) build_job='Build the Maestro APK' ;;
+              esac
+              if ! job=$(e2e-test-stack/scripts/gh-api.sh --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
+                --jq ".jobs[] | select(.name == \"${build_job}\") | .id" 2>&1); then
+                echo "::error::the jobs of run ${run_id} could not be read: ${job}"
+                exit 1
+              fi
+              job=$(tail -1 <<< "$job")
+              built=""
+              log="${RUNNER_TEMP}/own-build-job.log"
+              if [ -n "$job" ] && curl -fsSL --connect-timeout 30 --max-time 300 --retry 3 --retry-delay 10 --retry-connrefused \
+                -o "$log" -H "Authorization: Bearer ${GH_TOKEN}" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/jobs/${job}/logs"; then
+                built=$(grep -oE 'Built mattermost-mobile commit: [0-9a-f]{40}' "$log" | head -1 | awk '{print $NF}')
+              fi
+              if [ -z "$built" ]; then
+                echo "::error::the commit run ${run_id}'s ${build_job} job built could not be read from its log"
+                exit 1
+              fi
+              if [ "$built" != "$sha" ]; then
+                echo "::error::run ${run_id} built ${built}, not ${sha} (build_sha); give the commit it built"
+                exit 1
+              fi
+            fi
             {
               echo "run_id=${run_id}"
               echo "repository=${GITHUB_REPOSITORY}"
