@@ -1035,6 +1035,22 @@ jobs:
             sudo apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "${PACKAGES[@]}"
           }
 
+      # The toolchain this repository expects (toolchain/toolchain-expectations.conf): the image's Node and Java where it
+      # has the expected version, downloaded and flagged in the job summary where it does not.
+      - name: ci/toolchain-actions
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: .toolchain-actions
+          sparse-checkout: |
+            .github/actions/mobile-toolchain
+            toolchain
+          persist-credentials: false
+
+      - name: ci/toolchain
+        uses: ./.toolchain-actions/.github/actions/mobile-toolchain
+        with:
+          components: node java
+
       - name: ci/prepare-node-deps
         uses: ./.github/actions/prepare-node-deps
 
@@ -1177,8 +1193,6 @@ jobs:
 
       - name: Install Android SDK components
         if: steps.android-sdk-cache.outputs.cache-hit != 'true'
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: |
           API_LEVEL='${{ env.E2E_ANDROID_API_LEVEL }}'
           # Under pipefail, `yes` exits 141 (SIGPIPE) once sdkmanager closes stdin.
@@ -1218,7 +1232,6 @@ jobs:
         env:
           BOOTSTRAP_ONLY: "true"
           MAESTRO_ANDROID: "true"
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
           API_LEVEL: ${{ env.E2E_ANDROID_API_LEVEL }}
           AVD_NAME: ${{ env.E2E_ANDROID_AVD_NAME }}
           MAX_ATTEMPTS: "2"

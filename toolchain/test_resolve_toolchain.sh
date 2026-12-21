@@ -273,6 +273,28 @@ echo 'lts/*' > "${NVMRC_FILE}"
 run_resolver
 check "an alias is not checked and not flagged" "unchecked false" "$(output_value node_source) $(output_value toolchain_downloaded)"
 
+echo "== only Node and Java (a job that runs a prebuilt app)"
+new_case
+unset ANDROID_HOME
+rm -rf "${GRADLE_PROJECT_DIR}"
+grep -vE '^(NDK|BUILD_TOOLS|PLATFORM)' "${EXPECTATIONS_FILE}" > "${case_dir}/expectations.conf"
+export EXPECTATIONS_FILE="${case_dir}/expectations.conf"
+export TOOLCHAIN_COMPONENTS="node java"
+run_resolver
+check "needs no Android SDK, Gradle or their expectations" "0" "${status}"
+check "resolves Node and Java from the image" "image image" "$(output_value node_source) $(output_value java_source)"
+check "does not resolve the SDK or Gradle" "" "$(output_value ndk_source)$(output_value gradle_source)"
+unset TOOLCHAIN_COMPONENTS
+
+echo "== a wanted component's expectation is still required"
+new_case
+grep -v '^JAVA_MAJOR=' "${EXPECTATIONS_FILE}" > "${case_dir}/expectations.conf"
+export EXPECTATIONS_FILE="${case_dir}/expectations.conf"
+export TOOLCHAIN_COMPONENTS="node java"
+run_resolver
+check "fails without JAVA_MAJOR" 1 "${status}"
+unset TOOLCHAIN_COMPONENTS
+
 echo "== environment overrides the expectations file"
 new_case
 export NDK_MAJOR=99

@@ -1,0 +1,59 @@
+---
+name: mobile-toolchain
+description: >-
+  Node and Java for a job that runs mattermost-mobile's tests: what the runner image ships when it has the expected
+  version, downloaded and flagged in the job summary only when it does not. Expectations are in toolchain/.
+  Run it in a job whose checkout is mattermost-mobile at the workspace root, after checking out this repository's
+  .github/actions/mobile-toolchain and toolchain directories.
+
+inputs:
+  components:
+    description: "Space-separated parts to resolve: node, java"
+    required: false
+    default: "node java"
+  nvmrc:
+    description: "mattermost-mobile's Node version file, relative to the workspace. It is rewritten to its major"
+    required: false
+    default: .nvmrc
+
+runs:
+  using: composite
+  steps:
+    - name: ci/resolve-toolchain
+      id: toolchain
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+        NVMRC: ${{ inputs.nvmrc }}
+      run: |
+        set -euo pipefail
+        toolchain="${GITHUB_ACTION_PATH}/../../../toolchain"
+        if [[ " ${COMPONENTS} " == *" node "* ]]; then
+          # The commit may pin an exact version (24.15.0), which the image's tool-cache usually does not have. The major
+          # is what is expected, so .nvmrc becomes the major: setup-node, and mobile's prepare-node-deps after it, then
+          # use the cached 24.x.
+          major="$(sed -nE 's/^v?([0-9]+).*/\1/p' "${NVMRC}" | head -n 1)"
+          if [[ -z "${major}" ]]; then
+            echo "::error::${NVMRC} has no Node version"
+            exit 1
+          fi
+          echo "${major}" > "${NVMRC}"
+        fi
+        EXPECTATIONS_FILE="${toolchain}/toolchain-expectations.conf" \
+          NVMRC_FILE="${NVMRC}" \
+          TOOLCHAIN_COMPONENTS="${COMPONENTS}" \
+          "${toolchain}/resolve_toolchain.sh"
+
+    - name: ci/setup-node
+      if: contains(inputs.components, 'node')
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      with:
+        node-version-file: ${{ inputs.nvmrc }}
+        package-manager-cache: false
+
+    - name: ci/setup-java
+      if: contains(inputs.components, 'java') && steps.toolchain.outputs.java_source != 'image'
+      uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287  # v5.3.0
+      with:
+        distribution: temurin
+        java-version: ${{ steps.toolchain.outputs.java_major }}

@@ -187,6 +187,22 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The toolchain this repository expects (toolchain/toolchain-expectations.conf): the image's Node and Java where it
+      # has the expected version, downloaded and flagged in the job summary where it does not.
+      - name: ci/toolchain-actions
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          path: .toolchain-actions
+          sparse-checkout: |
+            .github/actions/mobile-toolchain
+            toolchain
+          persist-credentials: false
+
+      - name: ci/toolchain
+        uses: ./.toolchain-actions/.github/actions/mobile-toolchain
+        with:
+          components: node java
+
       - name: ci/prepare-node-deps
         uses: ./.github/actions/prepare-node-deps
 
@@ -327,7 +343,6 @@ jobs:
         if: steps.android-sdk-cache.outputs.cache-hit != 'true'
         env:
           API_LEVEL: ${{ inputs.android_api_level }}
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
         run: |
           if ! [[ "$API_LEVEL" =~ ^[0-9]+$ ]]; then
             echo "Invalid android_api_level: $API_LEVEL"
