@@ -468,7 +468,7 @@ jobs:
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
 
       # platform-tools and the platform come from the runner image; the emulator and the system image, which it does not
-      # ship, are restored from the cache or installed with retries.
+      # ship, are installed with retries.
       - name: ci/android-emulator-install
         uses: ./.toolchain-actions/.github/actions/android-emulator-install
         with:

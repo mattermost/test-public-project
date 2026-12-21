@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
 # Installs the Android emulator and the system image of an API level for an emulator lane. The runner image ships the SDK
-# (platform-tools, the platforms, the command-line tools) but not the emulator or any system image, so those are restored
-# from the cache or installed (with retries). platform-tools and the platform are only installed if the image lacks them.
+# (platform-tools, the platforms, the command-line tools) but not the emulator or any system image, so those are installed
+# with sdkmanager (with retries). platform-tools and the platform are only installed if the image lacks them. There is no
+# cache: restoring and copying the 2.1 GB of the emulator and image took as long as downloading them.
 #
-# Usage: install_emulator.sh licenses | apply-cache | install
+# Usage: install_emulator.sh licenses | install
 #
 # Environment:
-#   API_LEVEL            the Android API level, a whole number (required for apply-cache and install)
+#   API_LEVEL            the Android API level, a whole number (required for install)
 #   ANDROID_HOME         default /usr/local/lib/android/sdk
-#   SDK_CACHE_DIR        where cached components are kept, default .android-sdk-cache
 #   SDKMANAGER           default sdkmanager
 #   INSTALL_RETRIES      install attempts, default 3
 #   INSTALL_RETRY_DELAY  seconds between attempts, default 10
@@ -18,7 +18,6 @@
 set -euo pipefail
 
 ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-SDK_CACHE_DIR="${SDK_CACHE_DIR:-.android-sdk-cache}"
 SDKMANAGER="${SDKMANAGER:-sdkmanager}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-10}"
@@ -59,7 +58,7 @@ accept_licenses() {
     local out
     mkdir -p "${HOME}/.android"
     out="$(mktemp)"
-    { yes || true; } | "${SDKMANAGER}" --licenses > "${out}" 2>&1 || true
+    { yes 2>/dev/null || true; } | "${SDKMANAGER}" --licenses > "${out}" 2>&1 || true
     if grep -q "All SDK package licenses accepted" "${out}"; then
         echo "All SDK package licenses accepted."
     else
@@ -71,28 +70,13 @@ accept_licenses() {
     rm -f "${out}"
 }
 
-# Restores what the image lacks from the cache; what the image has is not overwritten.
-apply_cache() {
-    local rel
-
-    check_api_level
-    while IFS= read -r rel; do
-        if [[ -d "${SDK_CACHE_DIR}/${rel}" ]] && ! present "${rel}"; then
-            rm -rf "${ANDROID_HOME:?}/${rel}"
-            mkdir -p "$(dirname "${ANDROID_HOME}/${rel}")"
-            cp -a "${SDK_CACHE_DIR}/${rel}" "${ANDROID_HOME}/${rel}"
-            echo "Restored ${rel} from the cache"
-        fi
-    done < <(component_dirs)
-}
-
 install_missing() {
     local rel attempt rows="" missing=() packages=()
 
     check_api_level
     while IFS= read -r rel; do
         if present "${rel}"; then
-            rows="${rows}| ${rel} | in the image or restored from the cache |"$'\n'
+            rows="${rows}| ${rel} | in the image |"$'\n'
         else
             missing+=("${rel}")
             packages+=("$(package_for "${rel}")")
@@ -102,7 +86,7 @@ install_missing() {
     if ((${#missing[@]} > 0)); then
         for ((attempt = 1; attempt <= INSTALL_RETRIES; attempt++)); do
             echo "SDK install attempt ${attempt}/${INSTALL_RETRIES}: ${packages[*]}"
-            if { yes || true; } | "${SDKMANAGER}" --install "${packages[@]}"; then
+            if { yes 2>/dev/null || true; } | "${SDKMANAGER}" --install "${packages[@]}"; then
                 break
             fi
             if ((attempt == INSTALL_RETRIES)); then
@@ -113,10 +97,6 @@ install_missing() {
         done
         for rel in "${missing[@]}"; do
             present "${rel}" || fail "${rel} is still missing after the install"
-            # Kept for the cache the workflow saves.
-            mkdir -p "$(dirname "${SDK_CACHE_DIR}/${rel}")"
-            rm -rf "${SDK_CACHE_DIR:?}/${rel}"
-            cp -a "${ANDROID_HOME}/${rel}" "${SDK_CACHE_DIR}/${rel}"
             rows="${rows}| ${rel} | installed |"$'\n'
         done
     fi
@@ -134,7 +114,6 @@ install_missing() {
 
 case "${1:-}" in
     licenses) accept_licenses ;;
-    apply-cache) apply_cache ;;
     install) install_missing ;;
-    *) fail "usage: install_emulator.sh licenses | apply-cache | install" ;;
+    *) fail "usage: install_emulator.sh licenses | install" ;;
 esac
