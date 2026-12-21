@@ -50,9 +50,9 @@ on:
         type: string
         default: ""
       node_major:
-        description: "Node major to write to .nvmrc; empty keeps the checkout's (24.15.0, which the image does not cache)"
+        description: "Node major to write to .nvmrc; 24 uses the image's cached 24.x where the checkout's exact 24.15.0 is not cached; empty keeps the checkout's .nvmrc. 26 builds too but is not tried beyond the build"
         type: string
-        default: "26"
+        default: "24"
       upload_artifact:
         description: "Upload the APKs as android-build-files-<run id> (detox) or android-maestro-build-files-<run id> (maestro)"
         type: boolean
