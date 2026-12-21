@@ -46,7 +46,7 @@ on:
           - bad-download
           - image-drift
       java_major:
-        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); empty uses toolchain-expectations.conf. 25 fails the native configure step with this repo's AGP"
+        description: "JDK major to select from the image (JAVA_HOME_<major>_X64); empty uses toolchain-expectations.conf. 25 fails the native configure step with the AGP React Native pins"
         type: string
         default: ""
       gradle_version:
