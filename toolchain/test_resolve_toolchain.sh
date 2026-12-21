@@ -99,7 +99,10 @@ new_case() {
     unset FAKE_FAIL_FIRST NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API JAVA_MAJOR
     # Node 26 cached on the runner and wanted by .nvmrc; Gradle 9.9.4 on the image and in the wrapper.
     export RUNNER_TOOL_CACHE="${case_dir}/toolcache"
-    mkdir -p "${RUNNER_TOOL_CACHE}/node/26.15.0"
+    mkdir -p "${RUNNER_TOOL_CACHE}/node/26.15.0" "${RUNNER_TOOL_CACHE}/Ruby/3.4.13"
+    export RUBY_VERSION_FILE="${case_dir}/ruby-version"
+    echo 3.4.9 > "${RUBY_VERSION_FILE}"
+    unset REWRITE_VERSION_FILES
     export NVMRC_FILE="${case_dir}/nvmrc"
     echo 26 > "${NVMRC_FILE}"
     export GRADLE_PROJECT_DIR="${case_dir}/android"
@@ -148,6 +151,8 @@ check "uses the image build-tools 36.1.x, not 36.0.0" "36.1.0 image" "$(output_v
 check "uses the image platform" "image" "$(output_value platform_source)"
 check "prints the table to the log" "1" "$(grep -c '^| NDK | 27.x | 27.3.13750724 | image |' "${case_dir}/log")"
 check "uses the image Java" "image" "$(output_value java_source)"
+check "uses the image Ruby, of the same minor as the pin" "image" "$(output_value ruby_source)"
+check "leaves .ruby-version as it was" "3.4.9" "$(cat "${RUBY_VERSION_FILE}")"
 check "downloads nothing" 0 "$(calls)"
 check "flags no download" "false" "$(output_value toolchain_downloaded)"
 check "hands the NDK to Gradle" "1" "$(grep -c '^ORG_GRADLE_PROJECT_ndkVersion=27.3.13750724$' "${GITHUB_ENV}")"
@@ -251,6 +256,38 @@ new_case
 export FAKE_GRADLEW_FAIL_FIRST=99
 run_resolver
 check "fails the job" 1 "${status}"
+
+echo "== Ruby"
+new_case
+echo 3.5.1 > "${RUBY_VERSION_FILE}"
+run_resolver
+check "minor not cached is downloaded and flagged" "downloaded true" "$(output_value ruby_source) $(output_value toolchain_downloaded)"
+new_case
+echo ruby-3.4.9 > "${RUBY_VERSION_FILE}"
+run_resolver
+check "accepts the ruby- prefix" "image" "$(output_value ruby_source)"
+new_case
+echo jruby-9.4.0 > "${RUBY_VERSION_FILE}"
+run_resolver
+check "an implementation that is not Ruby is not checked or flagged" "unchecked false" "$(output_value ruby_source) $(output_value toolchain_downloaded)"
+new_case
+rm -f "${RUBY_VERSION_FILE}"
+run_resolver
+check "a missing file is not checked or flagged" "unchecked false" "$(output_value ruby_source) $(output_value toolchain_downloaded)"
+
+echo "== Rewriting the version files"
+new_case
+export REWRITE_VERSION_FILES=1
+echo 26.15.0 > "${NVMRC_FILE}"
+run_resolver
+check ".ruby-version becomes its minor" "3.4" "$(cat "${RUBY_VERSION_FILE}")"
+check ".nvmrc becomes its major" "26" "$(cat "${NVMRC_FILE}")"
+check "both come from the image" "image image" "$(output_value node_source) $(output_value ruby_source)"
+new_case
+export REWRITE_VERSION_FILES=1
+echo 'lts/*' > "${NVMRC_FILE}"
+run_resolver
+check "a Node alias is left as it was" "lts/*" "$(cat "${NVMRC_FILE}")"
 
 echo "== Node"
 new_case
