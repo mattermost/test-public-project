@@ -68,10 +68,6 @@ on:
         description: "test-public-project: space-separated flow files or flow directories under detox/maestro/flows, relative to detox/, e.g. maestro/flows/channels maestro/flows/timezone, where begin finds the flows the lane runs; empty for all of them"
         type: string
         default: ""
-      runner:
-        description: "test-public-project: runner for the Android workers; mobile's is ubuntu-latest-8-cores"
-        type: string
-        default: "ubuntu-24.04"
       artifact_run_id:
         description: "Run ID of the workflow that uploaded ios-build-simulator-* or android-maestro-build-files-*"
         type: string
@@ -153,7 +149,7 @@ env:
 jobs:
   prepare:
     name: prepare
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # test-public-project: no pull-requests: read, as there is no pull request to read.
     permissions:
@@ -420,7 +416,7 @@ jobs:
     name: dispatch-begin
     needs: [prepare, e2e-test-stack-create]
     if: needs.e2e-test-stack-create.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -987,8 +983,8 @@ jobs:
       !cancelled() && inputs.platform == 'android' &&
       needs.e2e-test-stack-create.result == 'success' &&
       needs.begin.result == 'success'
-    # test-public-project: the caller's runner, ubuntu-24.04 until this repository is granted a larger one.
-    runs-on: ${{ inputs.runner }}
+    # test-public-project: ubuntu-latest, the image mobile's ubuntu-latest-8-cores runners are made from; this repository has no larger runner.
+    runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
       contents: read
@@ -1445,7 +1441,7 @@ jobs:
     name: summary
     needs: [prepare, begin, dispatch-run-ios, dispatch-run-android]
     if: always() && !cancelled() && needs.begin.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read

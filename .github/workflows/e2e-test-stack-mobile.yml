@@ -69,11 +69,6 @@ on:
         required: false
         type: boolean
         default: false
-      android_runner:
-        description: "Runner for the Android shards; only ubuntu-24.04 until this repository is granted a larger runner (phase C)"
-        required: false
-        type: string
-        default: "ubuntu-24.04"
 
 permissions:
   contents: read
@@ -85,7 +80,7 @@ jobs:
   # test-public-project: checks the link names an iOS or Android build of mattermost-mobile that has not expired, and finds its commit and
   # platform.
   resolve:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       run_id: ${{ steps.artifact.outputs.run_id }}
@@ -109,7 +104,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LINK: ${{ inputs.build_artifact }}
           SUITE: ${{ inputs.platform }}
-          ANDROID_RUNNER: ${{ inputs.android_runner }}
         run: |
           set -euo pipefail
           pattern="^https://github\.com/${MOBILE_REPOSITORY}/actions/runs/([0-9]+)/artifacts/([0-9]+)/?$"
@@ -142,17 +136,6 @@ jobs:
             esac
             echo "::error::${SUITE} needs ${want} artifact; ${name} is a ${platform} build"
             exit 1
-          fi
-          # Fail before create spins up a server: a runner this repository can't claim queues the
-          # shard forever instead of failing, leaving that server idle until the TTL reaper takes it.
-          if [ "$SUITE" = detox-android ]; then
-            case "$ANDROID_RUNNER" in
-              ubuntu-24.04) ;;
-              *)
-                echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores (phase C)"
-                exit 1
-                ;;
-            esac
           fi
           if [ "$expired" != false ]; then
             echo "::error::artifact ${name} has expired"
@@ -235,7 +218,7 @@ jobs:
   # app and test APKs alone (mobile's artifact holds the whole build directory, over a gigabyte).
   app:
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: ci/download-mobile-build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -312,7 +295,7 @@ jobs:
   # server like every other.
   generate-specs:
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       specs: ${{ steps.generate-specs.outputs.specs }}
       results_id: ${{ steps.results-id.outputs.id }}
@@ -343,7 +326,7 @@ jobs:
   # test-public-project: counts the servers: one per shard, plus the shared second and third when a shard's specs log in to them.
   plan:
     needs: [resolve, generate-specs]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       count: ${{ steps.plan.outputs.count }}
       shards: ${{ steps.plan.outputs.shards }}
@@ -477,7 +460,7 @@ jobs:
   provision-shared:
     needs: [resolve, plan, create]
     if: needs.plan.outputs.shared != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     # actions: read for the open action, which reads this run's artifacts.
     permissions:
       actions: read
@@ -606,7 +589,6 @@ jobs:
       android_avd_name: ${{ matrix.deviceName }}
       android_api_level: ${{ matrix.deviceOsVersion }}
       results_id: ${{ needs.generate-specs.outputs.results_id }}
-      runner: ${{ inputs.android_runner }}
     secrets:
       E2E_TEST_STACK_CREDENTIALS_KEY: ${{ secrets.E2E_TEST_STACK_CREDENTIALS_KEY }}
 
@@ -658,7 +640,7 @@ jobs:
   report:
     needs: [resolve, generate-specs, plan, shard-ios, shard-android]
     if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     # actions: read to name the one artifact download-artifact extracts into the path itself.
     permissions:
       actions: read
@@ -738,7 +720,7 @@ jobs:
   tsio:
     needs: [resolve, generate-specs, plan, shard-ios, shard-android]
     if: always() && inputs.upload_to_tsio && needs.plan.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     # id-token: write for TSIO's OIDC; actions: read for its job lookup and the results download.
     permissions:
       actions: read
