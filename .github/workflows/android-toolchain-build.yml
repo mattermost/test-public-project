@@ -100,7 +100,23 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       compare: ${{ steps.plan.outputs.compare }}
+      mobile_sha: ${{ steps.commit.outputs.sha }}
     steps:
+      # Every build checks out this commit, so builds of one run (and a comparison of them) are of the same code even if
+      # the ref moves while they run.
+      - name: Resolve the mattermost-mobile commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOBILE_REF: ${{ inputs.mobile_ref }}
+        run: |
+          set -euo pipefail
+          [[ "${MOBILE_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::mobile_ref has characters a ref does not"; exit 1; }
+          sha="$(gh api "repos/${MOBILE_REPOSITORY}/commits/${MOBILE_REF}" --jq .sha)"
+          [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${MOBILE_REF} of ${MOBILE_REPOSITORY}"; exit 1; }
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+          echo "mattermost-mobile ${MOBILE_REF} is ${sha}"
+
       - name: Plan the builds
         id: plan
         env:
@@ -135,7 +151,7 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
-      MOBILE_REF: ${{ inputs.mobile_ref }}
+      MOBILE_REF: ${{ needs.plan.outputs.mobile_sha }}
       SCENARIO: ${{ inputs.scenario }}
       TARGET: ${{ inputs.target }}
       JAVA_MAJOR_INPUT: ${{ matrix.java }}
@@ -304,24 +320,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ inputs.target }}
+          MOBILE_SHA: ${{ needs.plan.outputs.mobile_sha }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" --paginate --jq '.jobs[]|@json' > jobs.jsonl
+          # filter=all: rerunning only this job would otherwise list just its own attempt. The newest attempt of each build
+          # is the one counted below.
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100&filter=all" --paginate --jq '.jobs[]|@json' > jobs.jsonl
           python3 - <<'PY' >> "${GITHUB_STEP_SUMMARY}"
           import json, os, datetime, collections
           iso = lambda s: datetime.datetime.fromisoformat(s.replace('Z', '+00:00'))
           step = 'Detox build' if os.environ['TARGET'] == 'detox' else 'Maestro build'
           rows = []
+          newest = {}
           for line in open('jobs.jsonl'):
               j = json.loads(line)
               if not j['name'].startswith('build (') or not j.get('completed_at'):
                   continue
+              if j['name'] not in newest or j['run_attempt'] > newest[j['name']]['run_attempt']:
+                  newest[j['name']] = j
+          for j in newest.values():
               label = j['name'].split('Java ')[1].split(',')[0]
               built = [s for s in j['steps'] if s['name'] == step and s.get('completed_at')]
               total = (iso(j['completed_at']) - iso(j['started_at'])).total_seconds() / 60
               gradle = (iso(built[0]['completed_at']) - iso(built[0]['started_at'])).total_seconds() / 60 if built else None
               rows.append((label, j['name'], j['conclusion'], total, gradle))
           print('### Build time by Java (same commit and settings)')
+          print()
+          print('mattermost-mobile commit: `' + os.environ['MOBILE_SHA'] + '`')
           print()
           print('| Job | Result | Job (min) | ' + step + ' (min) |')
           print('|---|---|---|---|')
