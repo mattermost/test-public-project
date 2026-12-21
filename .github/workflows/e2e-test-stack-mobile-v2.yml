@@ -693,7 +693,7 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-android.yml
     with:
       lane: ${{ inputs.lane }}
-      status_context: e2e-test/detox-android-pixel-8-api-35
+      status_context: e2e-test/detox-android-pixel-8-api-36
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
@@ -720,7 +720,7 @@ jobs:
     uses: ./.github/workflows/e2e-test-stack-mobile-v2-maestro.yml
     with:
       lane: ${{ inputs.lane }}
-      status_context: ${{ inputs.lane == 'maestro-ios' && 'e2e-test/maestro-ios-iphone-17-pro' || 'e2e-test/maestro-android-pixel-8-api-35' }}
+      status_context: ${{ inputs.lane == 'maestro-ios' && 'e2e-test/maestro-ios-iphone-17-pro' || 'e2e-test/maestro-android-pixel-8-api-36' }}
       platform: ${{ needs.resolve.outputs.platform }}
       commit_sha: ${{ needs.resolve.outputs.test_sha }}
       branch: ${{ needs.resolve.outputs.test_branch }}
@@ -731,7 +731,7 @@ jobs:
       ios_device_name: ${{ inputs.ios_device_name }}
       ios_device_os_name: ${{ inputs.ios_device_os_name }}
       android_avd_name: detox_pixel_8
-      android_api_level: "35"
+      android_api_level: "36"
       parallelism: ${{ inputs.parallelism }}
       e2e_test_stack_account: ${{ inputs.account }}
       e2e_test_stack_channel: ${{ inputs.channel }}

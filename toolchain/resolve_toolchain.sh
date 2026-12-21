@@ -7,8 +7,8 @@
 # image lacks one of them is the fallback installed (sdkmanager, with retries), and that is flagged in the
 # job summary, a warning annotation and the step outputs so someone can review the expected versions.
 #
-# Node and Gradle are read from the files the build already reads (.nvmrc and gradle-wrapper.properties), so
-# there is no second copy of their versions. Node is checked against the runner's tool-cache, which setup-node
+# Node, Ruby and Gradle are read from the files the build already reads (.nvmrc, .ruby-version and
+# gradle-wrapper.properties), so there is no second copy of their versions. Node is checked against the runner's tool-cache, which setup-node
 # uses, so a major in .nvmrc (26) resolves to the cached 26.x while an exact version only does when that exact
 # version is cached. Gradle: when the image's Gradle is the wrapper's version, the wrapper's distribution
 # directory is seeded with it, and ./gradlew --version then shows whether the wrapper still had to download.
@@ -21,6 +21,10 @@
 #   ANDROID_HOME         Android SDK root (ANDROID_SDK_ROOT is the fallback)
 #   SDKMANAGER           sdkmanager to install with, default $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 #   NVMRC_FILE           Node version file, default .nvmrc
+#   RUBY_VERSION_FILE    Ruby version file, default .ruby-version
+#   REWRITE_VERSION_FILES  when set, .nvmrc is rewritten to its Node major and .ruby-version to its Ruby minor where the
+#                        tool-cache has it, so setup-node and setup-ruby use the image's cached version instead of
+#                        downloading the exact patch; where it does not, the pin stays and that exact version is downloaded
 #   RUNNER_TOOL_CACHE    the runner's tool-cache, default /opt/hostedtoolcache
 #   GRADLE_PROJECT_DIR   directory with gradlew, default android
 #   GRADLE_USER_HOME     where the wrapper keeps distributions, default ~/.gradle
@@ -32,11 +36,13 @@ set -euo pipefail
 
 EXPECTATIONS_FILE="${EXPECTATIONS_FILE:-.github/toolchain-expectations.conf}"
 NVMRC_FILE="${NVMRC_FILE:-.nvmrc}"
+RUBY_VERSION_FILE="${RUBY_VERSION_FILE:-.ruby-version}"
+REWRITE_VERSION_FILES="${REWRITE_VERSION_FILES:-}"
 GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-COMPONENTS="${TOOLCHAIN_COMPONENTS:-ndk build-tools platform java node gradle}"
+COMPONENTS="${TOOLCHAIN_COMPONENTS:-ndk build-tools platform java node ruby gradle}"
 REQUIRED_KEYS=""
 
 summary_rows=""
@@ -219,12 +225,20 @@ resolve_java() {
 
 # Node: setup-node takes its version from NVMRC_FILE and finds it in the tool-cache when it is there.
 resolve_node() {
-    local wanted cache found
+    local wanted cache found major
 
-    [[ -f "${NVMRC_FILE}" ]] || { node_source="unchecked"; add_row "Node" "no ${NVMRC_FILE}" "-" "unchecked"; return 0; }
+    [[ -f "${NVMRC_FILE}" ]] || { node_source="unchecked"; add_row "Node" "no ${NVMRC_FILE}" "-" "unchecked"; emit_output node_source "${node_source}"; return 0; }
+    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node"
+    if [[ -n "${REWRITE_VERSION_FILES}" ]]; then
+        # An exact pin (24.15.0) becomes its major, but only when the tool-cache has that major: otherwise the pin stays
+        # and setup-node downloads exactly it. A specification that is not a version (lts/*) is left alone.
+        major="$(sed -nE 's/^[[:space:]]*v?([0-9]+).*/\1/p' "${NVMRC_FILE}" | head -n 1)"
+        if [[ -n "${major}" && -n "$(find_installed "${cache}" "${major}")" ]]; then
+            echo "${major}" > "${NVMRC_FILE}"
+        fi
+    fi
     wanted="$(tr -d '[:space:]' < "${NVMRC_FILE}")"
     wanted="${wanted#v}"
-    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/node"
 
     if [[ "${wanted}" =~ ^[0-9]+$ ]]; then
         found="$(find_installed "${cache}" "${wanted}")"
@@ -248,6 +262,37 @@ resolve_node() {
         add_row "Node" "${wanted}" "not in the tool-cache, setup-node downloads it" "downloaded"
     fi
     emit_output node_source "${node_source}"
+}
+
+# Ruby: setup-ruby takes its version from .ruby-version. Matched by minor, because the commit pins a patch (3.4.9) and the
+# image's tool-cache has another of the same minor (3.4.13).
+resolve_ruby() {
+    local wanted cache found minor
+
+    [[ -f "${RUBY_VERSION_FILE}" ]] || { ruby_source="unchecked"; add_row "Ruby" "no ${RUBY_VERSION_FILE}" "-" "unchecked"; emit_output ruby_source "${ruby_source}"; return 0; }
+    wanted="$(tr -d '[:space:]' < "${RUBY_VERSION_FILE}")"
+    minor="$(sed -nE 's/^(ruby-)?v?([0-9]+\.[0-9]+).*/\2/p' <<< "${wanted}" | head -n 1)"
+    if [[ -z "${minor}" ]]; then
+        ruby_source="unchecked"
+        add_row "Ruby" "${wanted}" "-" "unchecked"
+        emit_output ruby_source "${ruby_source}"
+        return 0
+    fi
+    cache="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/Ruby"
+    found="$(find_installed "${cache}" "${minor}")"
+    if [[ -n "${found}" ]]; then
+        # Only a cached minor changes the file: on a miss the exact pin stays and setup-ruby downloads exactly it.
+        if [[ -n "${REWRITE_VERSION_FILES}" ]]; then
+            echo "${minor}" > "${RUBY_VERSION_FILE}"
+        fi
+        ruby_source="image"
+        add_row "Ruby" "${minor}.x" "${found}" "image"
+    else
+        ruby_source="downloaded"
+        downloaded=true
+        add_row "Ruby" "${minor}.x" "not in the tool-cache, setup-ruby downloads it" "downloaded"
+    fi
+    emit_output ruby_source "${ruby_source}"
 }
 
 # The wrapper's Gradle version, from distributionUrl, empty when it cannot be read.
@@ -379,6 +424,7 @@ main() {
     want platform && resolve_platform
     want java && resolve_java
     want node && resolve_node
+    want ruby && resolve_ruby
     want gradle && resolve_gradle
 
     if [[ "${downloaded}" == "true" ]]; then
