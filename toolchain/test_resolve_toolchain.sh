@@ -284,6 +284,16 @@ check "flags the drift" "true $(printf 'ubuntu99')" "$(output_value image_drift)
 check "warns in the log" "1" "$(grep -c '^::warning::Runner image is ubuntu99, expected ubuntu26' "${case_dir}/log")"
 check "does not count as a download" "false" "$(output_value toolchain_downloaded)"
 
+echo "== no expected runner image"
+new_case
+grep -v '^IMAGE_OS_EXPECTED=' "${EXPECTATIONS_FILE}" > "${case_dir}/expectations.conf"
+export EXPECTATIONS_FILE="${case_dir}/expectations.conf"
+export ImageOS=ubuntu99
+run_resolver
+check "runs and does not flag drift" "0 false" "${status} $(output_value image_drift)"
+check "still names the image" "ubuntu99" "$(output_value image_os)"
+check "does not warn about the image" "0" "$(grep -c '^::warning::Runner image' "${case_dir}/log")"
+
 echo "== environment overrides the expectations file"
 new_case
 export NDK_MAJOR=99

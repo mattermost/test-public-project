@@ -6,7 +6,8 @@
 # <BUILD_TOOLS_VERSION>.x, platform android-<PLATFORM_API> and JAVA_HOME_<JAVA_MAJOR>_X64. Only when the
 # image lacks one of them is the fallback installed (sdkmanager, with retries), and that is flagged in the
 # job summary, a warning annotation and the step outputs so someone can review the expected versions.
-# A runner image that is not IMAGE_OS_EXPECTED is flagged the same way. Neither case fails the build.
+# When IMAGE_OS_EXPECTED is set, a runner image that is not it is flagged the same way; without it the image is only named.
+# Neither case fails the build.
 #
 # Node and Gradle are read from the files the build already reads (.nvmrc and gradle-wrapper.properties), so
 # there is no second copy of their versions. Node is checked against the runner's tool-cache, which setup-node
@@ -35,7 +36,7 @@ GRADLE_PROJECT_DIR="${GRADLE_PROJECT_DIR:-android}"
 INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-5}"
 
-REQUIRED_KEYS="IMAGE_OS_EXPECTED JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
+REQUIRED_KEYS="JAVA_MAJOR NDK_MAJOR NDK_FALLBACK BUILD_TOOLS_VERSION BUILD_TOOLS_FALLBACK PLATFORM_API"
 
 summary_rows=""
 downloaded=false
@@ -347,7 +348,7 @@ write_log_table() {
     local image_os="$1"
 
     echo "::group::Toolchain summary"
-    echo "Runner image: ${image_os}${ImageVersion:+ (version ${ImageVersion})}, expected ${IMAGE_OS_EXPECTED}"
+    echo "Runner image: ${image_os}${ImageVersion:+ (version ${ImageVersion})}${IMAGE_OS_EXPECTED:+, expected ${IMAGE_OS_EXPECTED}}"
     echo "| Toolchain | Expected | Used | Source |"
     printf '%s' "${summary_rows}"
     echo "::endgroup::"
@@ -360,7 +361,7 @@ write_summary() {
     {
         echo "### Android toolchain"
         echo
-        echo "Runner image: \`${image_os}\` ${ImageVersion:+(version \`${ImageVersion}\`)}, expected \`${IMAGE_OS_EXPECTED}\`"
+        echo "Runner image: \`${image_os}\` ${ImageVersion:+(version \`${ImageVersion}\`)}${IMAGE_OS_EXPECTED:+, expected \`${IMAGE_OS_EXPECTED}\`}"
         echo
         echo "| Toolchain | Expected | Used | Source |"
         echo "|---|---|---|---|"
@@ -392,7 +393,7 @@ main() {
     resolve_gradle
 
     image_os="$(detect_image_os)"
-    if [[ "${image_os}" != "${IMAGE_OS_EXPECTED}" ]]; then
+    if [[ -n "${IMAGE_OS_EXPECTED:-}" && "${image_os}" != "${IMAGE_OS_EXPECTED}" ]]; then
         drift=true
         echo "::warning::Runner image is ${image_os}, expected ${IMAGE_OS_EXPECTED}. Review the expected toolchain versions and test."
     fi
