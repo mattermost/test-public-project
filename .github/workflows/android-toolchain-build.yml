@@ -111,8 +111,14 @@ jobs:
           MOBILE_REF: ${{ inputs.mobile_ref }}
         run: |
           set -euo pipefail
-          [[ "${MOBILE_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::mobile_ref has characters a ref does not"; exit 1; }
-          sha="$(gh api "repos/${MOBILE_REPOSITORY}/commits/${MOBILE_REF}" --jq .sha)"
+          # A branch, tag or commit: valid Git ref syntax (which allows characters like +), or a commit SHA.
+          if ! [[ "${MOBILE_REF}" =~ ^[0-9a-fA-F]{7,40}$ ]] && ! git check-ref-format --allow-onelevel "${MOBILE_REF}"; then
+            echo "::error::mobile_ref is not a valid branch, tag or commit: ${MOBILE_REF}"
+            exit 1
+          fi
+          # Encoded for the URL, keeping the slashes of branch names like feature/java+21.
+          encoded="$(jq -rn --arg ref "${MOBILE_REF}" '$ref | split("/") | map(@uri) | join("/")')"
+          sha="$(gh api "repos/${MOBILE_REPOSITORY}/commits/${encoded}" --jq .sha)"
           [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${MOBILE_REF} of ${MOBILE_REPOSITORY}"; exit 1; }
           echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
           echo "mattermost-mobile ${MOBILE_REF} is ${sha}"
@@ -132,8 +138,12 @@ jobs:
           fi
           [[ "${REPEATS}" =~ ^[1-5]$ ]] || { echo "::error::repeats must be 1 to 5, got '${REPEATS}'"; exit 1; }
           entries=()
+          seen=" "
           for major in ${COMPARE_JAVA}; do
             [[ "${major}" =~ ^[0-9]+$ ]] || { echo "::error::compare_java takes Java majors, got '${major}'"; exit 1; }
+            # Builds are told apart by their job name, so a major can be listed once; repeats makes more builds of it.
+            [[ "${seen}" != *" ${major} "* ]] || { echo "::error::compare_java lists Java ${major} twice; use repeats for more builds of one major"; exit 1; }
+            seen="${seen}${major} "
             for ((run = 1; run <= REPEATS; run++)); do
               entries+=("{\"java\":\"${major}\",\"label\":\"${major}\",\"run\":${run}}")
             done
