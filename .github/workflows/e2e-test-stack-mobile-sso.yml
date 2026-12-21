@@ -87,11 +87,6 @@ on:
         required: false
         type: string
         default: ""
-      android_runner:
-        description: "Runner for the Android workers; only ubuntu-24.04 until this repository is granted a larger runner"
-        required: false
-        type: string
-        default: "ubuntu-24.04"
 
 permissions:
   contents: read
@@ -105,7 +100,7 @@ jobs:
   # and checks that it defines the lane's SSO Detox configuration and differs from the build only under detox/ and
   # .github/ and in Markdown files.
   resolve:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       run_id: ${{ steps.artifact.outputs.run_id }}
@@ -132,7 +127,6 @@ jobs:
         env:
           LANE: ${{ inputs.lane }}
           PARALLELISM: ${{ inputs.parallelism }}
-          ANDROID_RUNNER: ${{ inputs.android_runner }}
         run: |
           set -euo pipefail
           case "$LANE" in
@@ -143,12 +137,6 @@ jobs:
           # At most two digits before the numeric test: a longer number overflows [ -gt ], which then errors, not true.
           if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]?$ ]] || [ "$PARALLELISM" -lt 3 ] || [ "$PARALLELISM" -gt 32 ]; then
             echo "::error::parallelism must be a whole number from 3 to 32, as the SSO specs need three servers, got '${PARALLELISM}'"
-            exit 1
-          fi
-          # Fail before create spins up servers: a runner this repository can't claim queues the
-          # worker forever instead of failing, leaving its server idle until the TTL reaper takes it.
-          if [[ "$LANE" == detox-android-sso ]] && [ "$ANDROID_RUNNER" != ubuntu-24.04 ]; then
-            echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores"
             exit 1
           fi
           # create names the instance <caller-key>-<run id>-<batch>-<run attempt>, which the control plane accepts at
@@ -590,7 +578,7 @@ jobs:
   # artifact holds the whole build directory, over a gigabyte).
   app:
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: ci/download-mobile-build
@@ -735,7 +723,6 @@ jobs:
       branch: ${{ github.ref_name }}
       tsio_name: mobile-sso-detox-android
       specs: ${{ inputs.specs }}
-      runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
       parallelism: ${{ inputs.parallelism }}
       detox_config: ${{ needs.resolve.outputs.detox_config }}

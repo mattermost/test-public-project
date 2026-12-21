@@ -113,7 +113,7 @@ env:
 jobs:
   controller:
     name: dispatch-controller
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       composite-identity-json: ${{ steps.composite-identity.outputs.composite-identity-json }}
       workers-matrix: ${{ steps.matrix.outputs.workers }}
@@ -185,7 +185,7 @@ jobs:
   # Install cypress node_modules once, then workers restore from cache.
   prep-deps:
     name: prep-deps
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: controller
     timeout-minutes: 10
     steps:
@@ -219,7 +219,7 @@ jobs:
   # within TSIO's inactivity window.
   dispatch-begin:
     name: dispatch-begin
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [controller, prep-deps]
     steps:
       - name: ci/checkout-mattermost
@@ -259,7 +259,7 @@ jobs:
 
   workers:
     name: dispatch-run-${{ matrix.worker_index }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [controller, dispatch-begin]
     timeout-minutes: 30
     strategy:
@@ -349,7 +349,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [controller, dispatch-begin, workers]
     if: always()
     env:

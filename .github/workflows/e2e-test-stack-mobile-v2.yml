@@ -115,11 +115,6 @@ on:
         required: false
         type: string
         default: ""
-      android_runner:
-        description: "Runner for the Android workers, Detox and Maestro; only ubuntu-24.04 until this repository is granted a larger runner"
-        required: false
-        type: string
-        default: "ubuntu-24.04"
 
 permissions:
   contents: read
@@ -133,7 +128,7 @@ jobs:
   # with detox/maestro/setup for a Maestro lane; and checks the two differ only under detox/ and .github/ and in
   # Markdown files.
   resolve:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       run_id: ${{ steps.artifact.outputs.run_id }}
@@ -159,7 +154,6 @@ jobs:
         env:
           LANE: ${{ inputs.lane }}
           PARALLELISM: ${{ inputs.parallelism }}
-          ANDROID_RUNNER: ${{ inputs.android_runner }}
         run: |
           set -euo pipefail
           case "$LANE" in
@@ -174,12 +168,6 @@ jobs:
           # At most two digits before the numeric test: a longer number overflows [ -gt ], which then errors, not true.
           if ! [[ "$PARALLELISM" =~ ^[1-9][0-9]?$ ]] || [ "$PARALLELISM" -gt 32 ]; then
             echo "::error::parallelism must be a whole number from 1 to 32, got '${PARALLELISM}'"
-            exit 1
-          fi
-          # Fail before create spins up servers: a runner this repository can't claim queues the
-          # worker forever instead of failing, leaving its server idle until the TTL reaper takes it.
-          if [[ "$LANE" == *-android ]] && [ "$ANDROID_RUNNER" != ubuntu-24.04 ]; then
-            echo "::error::android_runner '${ANDROID_RUNNER}' is not available to this repository; only ubuntu-24.04 is, until this repository is granted a larger runner such as ubuntu-latest-8-cores"
             exit 1
           fi
           {
@@ -534,7 +522,7 @@ jobs:
   # artifact holds the whole build directory, over a gigabyte), or Maestro's Android release APK.
   app:
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: ci/download-mobile-build
@@ -710,7 +698,6 @@ jobs:
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
-      runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
       parallelism: ${{ inputs.parallelism }}
       e2e_test_stack_account: ${{ inputs.account }}
@@ -739,7 +726,6 @@ jobs:
       branch: ${{ needs.resolve.outputs.test_branch }}
       tsio_name: mobile-v2-${{ inputs.lane }}
       specs: ${{ inputs.specs }}
-      runner: ${{ inputs.android_runner }}
       artifact_run_id: ${{ github.run_id }}
       ios_runner: ${{ inputs.ios_runner }}
       ios_device_name: ${{ inputs.ios_device_name }}

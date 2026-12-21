@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: e2e-test-stack
@@ -51,7 +51,7 @@ jobs:
       - name: ci/tsc
         run: npm run tsc
 
-      # yamllint ships with the ubuntu-24.04 runner image; the rules are in .yamllint.
+      # yamllint ships with the ubuntu-latest runner image; the rules are in .yamllint.
       - name: ci/yamllint
         working-directory: .
         run: yamllint .github/workflows/e2e-test-stack-*.yml

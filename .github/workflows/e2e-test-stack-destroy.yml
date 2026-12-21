@@ -75,7 +75,7 @@ env:
 
 jobs:
   logs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: ci/setup-node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -115,7 +115,7 @@ jobs:
   destroy:
     needs: logs
     if: always() && !inputs.logs_only
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: ci/setup-node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0

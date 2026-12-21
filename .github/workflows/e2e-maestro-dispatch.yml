@@ -168,7 +168,7 @@ jobs:
   # Detox's and Maestro's artifacts.
   resolve-run:
     name: resolve-mobile-pr-run
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       mobile-sha: ${{ steps.resolve.outputs.mobile-sha }}
       mobile-branch: ${{ steps.resolve.outputs.mobile-branch }}
@@ -238,7 +238,7 @@ jobs:
   dispatch-begin-ios:
     name: dispatch-begin (iOS)
     if: inputs.platform == 'ios' || inputs.platform == 'both'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: resolve-run
     outputs:
       composite-identity-json: ${{ steps.composite-identity.outputs.composite-identity-json }}
@@ -442,7 +442,7 @@ jobs:
   report-ios:
     name: report (iOS)
     if: always() && (inputs.platform == 'ios' || inputs.platform == 'both')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [dispatch-begin-ios, workers-ios]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -469,7 +469,7 @@ jobs:
   dispatch-begin-android:
     name: dispatch-begin (Android)
     if: inputs.platform == 'android' || inputs.platform == 'both'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: resolve-run
     outputs:
       composite-identity-json: ${{ steps.composite-identity.outputs.composite-identity-json }}
@@ -523,7 +523,7 @@ jobs:
   workers-android:
     name: maestro-android-run-${{ matrix.worker_index }}
     if: inputs.platform == 'android' || inputs.platform == 'both'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [resolve-run, dispatch-begin-android]
     timeout-minutes: 90
     strategy:
@@ -704,7 +704,7 @@ jobs:
   report-android:
     name: report (Android)
     if: always() && (inputs.platform == 'android' || inputs.platform == 'both')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: [dispatch-begin-android, workers-android]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

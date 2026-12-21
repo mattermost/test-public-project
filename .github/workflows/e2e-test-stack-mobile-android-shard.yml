@@ -69,10 +69,6 @@ on:
         description: "Separates this run's result artifacts"
         type: string
         required: true
-      runner:
-        description: "Runner for the test job"
-        type: string
-        default: "ubuntu-24.04"
     secrets:
       E2E_TEST_STACK_CREDENTIALS_KEY:
         description: "The repository's credentials key, which opens the batch's sealed server credentials"
@@ -89,8 +85,8 @@ env:
 jobs:
   test:
     name: ${{ inputs.role == 'mutation' && 'mutation-' || '' }}machine-${{ inputs.run_id }}-api-${{ inputs.android_api_level }}
-    # test-public-project: mobile runs this on ubuntu-latest-8-cores; the caller picks (ubuntu-24.04 by default).
-    runs-on: ${{ inputs.runner }}
+    # test-public-project: mobile runs this on ubuntu-latest-8-cores; this repository has no larger runner, so ubuntu-latest, the image it is made from.
+    runs-on: ubuntu-latest
     # test-public-project: not continue-on-error as in mobile, so a failed shard fails this job (see the last step).
     timeout-minutes: 150
     env:

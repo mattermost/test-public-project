@@ -134,7 +134,7 @@ env:
 jobs:
   prepare:
     name: prepare
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     # test-public-project: no pull-requests: read, as there is no pull request to read.
     permissions:
@@ -337,7 +337,7 @@ jobs:
     name: dispatch-begin
     needs: [prepare, e2e-test-stack-create]
     if: needs.e2e-test-stack-create.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
@@ -630,7 +630,7 @@ jobs:
     name: summary
     needs: [prepare, begin, dispatch-run]
     if: always() && !cancelled() && needs.begin.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read

@@ -94,7 +94,7 @@ permissions:
 
 jobs:
   create:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       batch-id: ${{ steps.create.outputs.batch-id }}
       sites: ${{ steps.create.outputs.sites }}

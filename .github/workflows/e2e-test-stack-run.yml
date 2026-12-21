@@ -211,7 +211,7 @@ jobs:
   # No AWS here: each job opens its own server's credentials from the create response.
   test:
     needs: create
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     # actions: read for the open action, which reads this run's artifacts.
     permissions:
       actions: read

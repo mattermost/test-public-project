@@ -25,10 +25,6 @@ on:
         description: "The mattermost-mobile branch, tag or commit to build"
         type: string
         default: main
-      runner:
-        description: "Runner for the build; mattermost-mobile's is ubuntu-latest-8-cores"
-        type: string
-        default: ubuntu-latest
       target:
         description: "Which app to build: Detox's debug and androidTest APKs, or Maestro's release APK"
         type: choice
@@ -86,7 +82,7 @@ jobs:
 
   build:
     needs: resolver-tests
-    runs-on: ${{ inputs.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       ORG_GRADLE_PROJECT_jvmargs: -Xmx6g
