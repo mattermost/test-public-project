@@ -1162,7 +1162,7 @@ jobs:
             exit 1
           fi
 
-      # Same SDK cache strategy as e2e-android-template.yml (API 35, workspace cache).
+      # Same SDK cache strategy as e2e-android-template.yml (keyed by API level, workspace cache).
       - name: Cache Android SDK components
         id: android-sdk-cache
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
