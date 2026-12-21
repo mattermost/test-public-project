@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# The Android SDK pieces an emulator lane needs: platform-tools, the emulator, the platform and the system image of an
-# API level. The runner image ships platform-tools and the platforms but not the emulator or any system image, so the
-# image's are used and only what is missing is restored from the cache or installed (with retries).
+# Installs the Android emulator and the system image of an API level for an emulator lane. The runner image ships the SDK
+# (platform-tools, the platforms, the command-line tools) but not the emulator or any system image, so those are restored
+# from the cache or installed (with retries). platform-tools and the platform are only installed if the image lacks them.
 #
-# Usage: ensure_emulator_sdk.sh licenses | apply-cache | install
+# Usage: install_emulator.sh licenses | apply-cache | install
 #
 # Environment:
 #   API_LEVEL            the Android API level, a whole number (required for apply-cache and install)
@@ -24,7 +24,7 @@ INSTALL_RETRIES="${INSTALL_RETRIES:-3}"
 INSTALL_RETRY_DELAY="${INSTALL_RETRY_DELAY:-10}"
 
 fail() {
-    echo "::error::ensure_emulator_sdk: $*" >&2
+    echo "::error::install_emulator: $*" >&2
     exit 1
 }
 
@@ -92,7 +92,7 @@ install_missing() {
     check_api_level
     while IFS= read -r rel; do
         if present "${rel}"; then
-            rows="${rows}| ${rel} | present (image or cache) |"$'\n'
+            rows="${rows}| ${rel} | in the image or restored from the cache |"$'\n'
         else
             missing+=("${rel}")
             packages+=("$(package_for "${rel}")")
@@ -123,7 +123,7 @@ install_missing() {
 
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         {
-            echo "### Android SDK for the emulator (API ${API_LEVEL})"
+            echo "### Emulator install (API ${API_LEVEL})"
             echo
             echo "| Component | Source |"
             echo "|---|---|"
@@ -136,5 +136,5 @@ case "${1:-}" in
     licenses) accept_licenses ;;
     apply-cache) apply_cache ;;
     install) install_missing ;;
-    *) fail "usage: ensure_emulator_sdk.sh licenses | apply-cache | install" ;;
+    *) fail "usage: install_emulator.sh licenses | apply-cache | install" ;;
 esac

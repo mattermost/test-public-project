@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Tests for ensure_emulator_sdk.sh against a fake Android SDK and a fake sdkmanager.
-# Run: toolchain/test_ensure_emulator_sdk.sh
+# Tests for install_emulator.sh against a fake Android SDK and a fake sdkmanager.
+# Run: toolchain/test_install_emulator.sh
 
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-script="${script_dir}/ensure_emulator_sdk.sh"
+script="${script_dir}/install_emulator.sh"
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
@@ -90,7 +90,7 @@ check "installs only the emulator and the system image" "emulator system-images;
 check "has the emulator and the image afterwards" "yes yes" "$([[ -d "${ANDROID_HOME}/emulator" ]] && echo yes) $([[ -d "${ANDROID_HOME}/system-images/android-36/google_apis/x86_64" ]] && echo yes)"
 check "keeps what it installed for the cache" "yes yes" "$([[ -d "${SDK_CACHE_DIR}/emulator" ]] && echo yes) $([[ -d "${SDK_CACHE_DIR}/system-images/android-36" ]] && echo yes)"
 check "does not cache what the image had" "no no" "$([[ -d "${SDK_CACHE_DIR}/platform-tools" ]] && echo yes || echo no) $([[ -d "${SDK_CACHE_DIR}/platforms" ]] && echo yes || echo no)"
-check "lists the components in the summary" "1 1" "$(grep -c '^| emulator | installed |' "${GITHUB_STEP_SUMMARY}") $(grep -c '^| platform-tools | present' "${GITHUB_STEP_SUMMARY}")"
+check "lists the components in the summary" "1 1" "$(grep -c '^| emulator | installed |' "${GITHUB_STEP_SUMMARY}") $(grep -c '^| platform-tools | in the image' "${GITHUB_STEP_SUMMARY}")"
 
 echo "== everything present"
 new_case
