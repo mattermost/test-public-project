@@ -94,10 +94,13 @@ env:
   MATTERMOST_REPO: mattermost/mattermost
   SERVER_IMAGE: "${{ inputs.server_image_repo }}/${{ inputs.server_edition == 'fips' && 'mattermost-enterprise-fips-edition' || inputs.server_edition == 'team' && 'mattermost-team-edition' || 'mattermost-enterprise-edition' }}:${{ inputs.server_image_tag }}"
 
+# These jobs stay on ubuntu-24.04: Playwright before 1.61.0 has no Chromium for Ubuntu 26.04, which ubuntu-latest is,
+# so `playwright install chromium` fails for a mattermost_ref that locks an older Playwright. Move them to ubuntu-latest
+# once every ref the input accepts uses Playwright 1.61.0 or newer.
 jobs:
   controller:
     name: dispatch-controller
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       composite-identity-json: ${{ steps.composite-identity.outputs.composite-identity-json }}
       workers-matrix: ${{ steps.matrix.outputs.workers }}
@@ -171,7 +174,7 @@ jobs:
   # from webapp, so cache just their built lib/ instead of all of webapp/node_modules.
   prep-deps:
     name: prep-deps
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: controller
     timeout-minutes: 10
     steps:
@@ -245,7 +248,7 @@ jobs:
   # within TSIO's inactivity window.
   dispatch-begin:
     name: dispatch-begin
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [controller, prep-deps]
     steps:
       - name: ci/checkout-mattermost
@@ -280,7 +283,7 @@ jobs:
 
   workers:
     name: dispatch-run-${{ matrix.worker_index }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [controller, dispatch-begin]
     timeout-minutes: 30
     strategy:
@@ -392,7 +395,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [controller, dispatch-begin, workers]
     if: always()
     env:
