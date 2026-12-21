@@ -31,13 +31,12 @@ runs:
         if [[ " ${COMPONENTS} " == *" node "* ]]; then
           # The commit may pin an exact version (24.15.0), which the image's tool-cache usually does not have. The major
           # is what is expected, so .nvmrc becomes the major: setup-node, and mobile's prepare-node-deps after it, then
-          # use the cached 24.x.
+          # use the cached 24.x. A specification that is not a version (lts/*) is left for setup-node, which accepts it, and
+          # the resolver reports the Node row as unchecked.
           major="$(sed -nE 's/^[[:space:]]*v?([0-9]+).*/\1/p' "${NVMRC}" | head -n 1)"
-          if [[ -z "${major}" ]]; then
-            echo "::error::${NVMRC} has no Node version"
-            exit 1
+          if [[ -n "${major}" ]]; then
+            echo "${major}" > "${NVMRC}"
           fi
-          echo "${major}" > "${NVMRC}"
         fi
         EXPECTATIONS_FILE="${toolchain}/toolchain-expectations.conf" \
           NVMRC_FILE="${NVMRC}" \
