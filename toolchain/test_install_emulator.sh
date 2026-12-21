@@ -59,7 +59,6 @@ new_case() {
     case_dir="$(mktemp -d "${work}/case.XXXXXX")"
     export ANDROID_HOME="${case_dir}/sdk"
     mkdir -p "${ANDROID_HOME}/platform-tools" "${ANDROID_HOME}/platforms/android-36"
-    export SDK_CACHE_DIR="${case_dir}/cache"
     export SDKMANAGER="${work}/sdkmanager"
     export FAKE_CALLS_FILE="${case_dir}/calls"
     : > "${FAKE_CALLS_FILE}"
@@ -88,8 +87,6 @@ run install
 check "exits 0" 0 "${status}"
 check "installs only the emulator and the system image" "emulator system-images;android-36;google_apis;x86_64" "$(cat "${FAKE_CALLS_FILE}")"
 check "has the emulator and the image afterwards" "yes yes" "$([[ -d "${ANDROID_HOME}/emulator" ]] && echo yes) $([[ -d "${ANDROID_HOME}/system-images/android-36/google_apis/x86_64" ]] && echo yes)"
-check "keeps what it installed for the cache" "yes yes" "$([[ -d "${SDK_CACHE_DIR}/emulator" ]] && echo yes) $([[ -d "${SDK_CACHE_DIR}/system-images/android-36" ]] && echo yes)"
-check "does not cache what the image had" "no no" "$([[ -d "${SDK_CACHE_DIR}/platform-tools" ]] && echo yes || echo no) $([[ -d "${SDK_CACHE_DIR}/platforms" ]] && echo yes || echo no)"
 check "lists the components in the summary" "1 1" "$(grep -c '^| emulator | installed |' "${GITHUB_STEP_SUMMARY}") $(grep -c '^| platform-tools | in the image' "${GITHUB_STEP_SUMMARY}")"
 
 echo "== everything present"
@@ -103,16 +100,6 @@ new_case
 mkdir -p "${ANDROID_HOME}/emulator" "${ANDROID_HOME}/system-images/android-36/default/x86_64"
 run install
 check "installs the google_apis image" "system-images;android-36;google_apis;x86_64" "$(cat "${FAKE_CALLS_FILE}")"
-
-echo "== restored from the cache"
-new_case
-mkdir -p "${SDK_CACHE_DIR}/emulator" "${SDK_CACHE_DIR}/system-images/android-36/google_apis/x86_64" "${SDK_CACHE_DIR}/platform-tools"
-echo cached > "${SDK_CACHE_DIR}/platform-tools/marker"
-run apply-cache
-check "restores the emulator and the image" "yes yes" "$([[ -d "${ANDROID_HOME}/emulator" ]] && echo yes) $([[ -d "${ANDROID_HOME}/system-images/android-36/google_apis/x86_64" ]] && echo yes)"
-check "does not overwrite the image's platform-tools" "no" "$([[ -e "${ANDROID_HOME}/platform-tools/marker" ]] && echo yes || echo no)"
-run install
-check "then installs nothing" 0 "$(calls)"
 
 echo "== install fails twice, then succeeds"
 new_case

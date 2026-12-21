@@ -2,8 +2,9 @@
 name: android-emulator-install
 description: >-
   Installs the Android emulator and the system image of an API level, which the runner image does not ship (it ships
-  the SDK: platform-tools, the platforms and the command-line tools). They are restored from the cache or installed with
-  retries; platform-tools and the platform are only installed if the image lacks them. Accepts the SDK licenses and puts
+  the SDK: platform-tools, the platforms and the command-line tools). They are installed with retries (no cache:
+  restoring the 2.1 GB took as long as downloading it); platform-tools and the platform are only installed if the image
+  lacks them. Accepts the SDK licenses and puts
   the SDK tools on PATH. Run it in a job after checking out this repository's .github/actions/android-emulator-install
   and toolchain directories, with Java already set up.
 
@@ -35,24 +36,6 @@ runs:
         set -euo pipefail
         export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin:${PATH}"
         "${GITHUB_ACTION_PATH}/../../../toolchain/install_emulator.sh" licenses
-
-    # The emulator and the system image, which the image does not ship. (The key and path keep the names the cache was
-    # first saved under.)
-    - name: ci/android-emulator-cache
-      id: cache
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
-      with:
-        path: .android-sdk-cache
-        key: android-sdk-${{ inputs.api-level }}-google-apis-x86_64-v2
-
-    - name: ci/android-emulator-apply-cache
-      shell: bash
-      env:
-        API_LEVEL: ${{ inputs.api-level }}
-      run: |
-        set -euo pipefail
-        export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin:${PATH}"
-        "${GITHUB_ACTION_PATH}/../../../toolchain/install_emulator.sh" apply-cache
 
     - name: ci/emulator-install
       shell: bash
