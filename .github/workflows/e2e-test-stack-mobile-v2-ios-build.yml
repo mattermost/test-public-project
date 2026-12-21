@@ -71,7 +71,7 @@ jobs:
   # code run: ls-tree prints each path's blob hash, which changes exactly when its content does.
   resolve:
     name: Fingerprint the native inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
@@ -190,7 +190,7 @@ jobs:
   bundle:
     name: Build the JS bundle
     needs: resolve
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: ci/checkout
@@ -343,7 +343,7 @@ jobs:
     name: Unpack the cached native build
     needs: download
     if: needs.download.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: ci/setup-node
@@ -394,7 +394,7 @@ jobs:
     if: >-
       !cancelled() && needs.bundle.result == 'success' &&
       (needs.native.result == 'success' || needs.unpack.result == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: ci/download-native

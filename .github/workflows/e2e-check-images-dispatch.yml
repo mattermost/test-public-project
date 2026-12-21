@@ -74,7 +74,7 @@ env:
 jobs:
   controller:
     name: resolve-ref
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     outputs:
       mattermost_sha: ${{ steps.resolve-sha.outputs.sha }}
     steps:
@@ -103,7 +103,7 @@ jobs:
 
   check-images:
     needs: controller
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: ci/checkout-mattermost
@@ -161,7 +161,7 @@ jobs:
 
   cache-server-image:
     needs: check-images
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: ci/resolve-server-image-digest
@@ -188,7 +188,7 @@ jobs:
 
   cache-fixed-images:
     needs: check-images
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       cache_key: ${{ steps.hash.outputs.key }}
@@ -217,7 +217,7 @@ jobs:
   # locally to prove the populate -> restore -> load round-trip actually works.
   verify-cache-consumer:
     needs: [cache-server-image, cache-fixed-images]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: ci/restore-fixed-images-cache
