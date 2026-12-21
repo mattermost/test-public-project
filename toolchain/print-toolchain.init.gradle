@@ -1,7 +1,0 @@
-// Prints the NDK and build-tools versions the build resolved, once every project is evaluated, so the
-// test pipeline can check that Gradle got what resolve_toolchain.sh chose. Run with:
-//   ./gradlew -q -I print-toolchain.init.gradle help
-gradle.projectsEvaluated {
-    println "RESOLVED_NDK=" + rootProject.ext.ndkVersion
-    println "RESOLVED_BUILD_TOOLS=" + rootProject.ext.buildToolsVersion
-}
