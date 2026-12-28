@@ -141,8 +141,11 @@ resolve_xcode() {
 }
 
 runtime_installed() {
+    local runtimes
+    # Captured first: with pipefail, grep -q closing the pipe early can fail xcrun and hide a runtime that is there.
+    runtimes="$(xcrun simctl list runtimes 2> /dev/null)" || return 1
     # The trailing "( |$)" tells "iOS 27.3" from "iOS 27.30".
-    xcrun simctl list runtimes 2> /dev/null | grep -qE "iOS ${sdk_version//./\\.}( |$)"
+    grep -qE "iOS ${sdk_version//./\\.}( |$)" <<< "${runtimes}"
 }
 
 # The simulator runtime of the active SDK's version: the image's when it has it, else downloaded with retries.
