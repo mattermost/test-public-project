@@ -9,7 +9,8 @@ name: iOS Toolchain Build
 # expected major, fails when the image has no Xcode of that major, and only downloads the runtime when the image lacks
 # it (flagged in the job summary). Scenarios force the paths a normal run does not take:
 #   normal            xcode-27 image as it is: nothing is selected or downloaded
-#   switch-xcode      the image's default Xcode is set to a non-27 one first, so the resolver must select Xcode 27
+#   switch-xcode      no usable default Xcode (the Command Line Tools are selected), so the resolver must select the newest Xcode
+#                     27 (the xcode-27 image has no Xcode of an older major to fall back from)
 #   download-runtime  the iOS 27 Simulator runtime is deleted first, so the resolver must download it
 #   expect-failure    macos-26 image: the build is expected to fail naming the xcode-27 runner, not to build
 # Runners are not the large ones. The unit tests run on Linux and on macOS (bash 3.2), and the local check on both.
@@ -194,13 +195,14 @@ jobs:
           case "${SCENARIO}" in
             normal | expect-failure) ;;
             switch-xcode)
-              other=""
-              for app in /Applications/Xcode_*.app; do
-                case "${app}" in *Xcode_27*) ;; *) other="${app}" ;; esac
-              done
-              [ -n "${other}" ] || { echo "::error::the image has no non-27 Xcode to make the default"; exit 1; }
-              sudo xcode-select -s "${other}/Contents/Developer"
-              echo "Default Xcode is now ${other}; its iOS SDK: $(xcrun --sdk iphonesimulator --show-sdk-version)"
+              [ -d /Library/Developer/CommandLineTools ] || { echo "::error::the image has no Command Line Tools to select"; exit 1; }
+              sudo xcode-select -s /Library/Developer/CommandLineTools
+              echo "xcode-select: $(xcode-select -p)"
+              if sdk="$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null)" && [ -n "${sdk}" ]; then
+                echo "::error::the Command Line Tools still give an iOS SDK (${sdk})"
+                exit 1
+              fi
+              echo "no iOS SDK is active, as intended"
               ;;
             download-runtime)
               xcrun simctl runtime list || true
@@ -224,11 +226,13 @@ jobs:
       - name: Resolve, expecting the build to fail
         if: matrix.scenario == 'expect-failure'
         run: |
-          set -uo pipefail
+          set -u
+          set +e
           TOOLCHAIN_COMPONENTS="node ruby" REWRITE_VERSION_FILES=1 SUMMARY_TITLE="Node and Ruby" \
             .github/actions/prepare-android-build/resolve_toolchain.sh
-          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh 2>&1 | tee resolve.log
-          status=${PIPESTATUS[0]}
+          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh > resolve.log 2>&1
+          status=$?
+          cat resolve.log
           echo "resolver exit status: ${status}"
           [ "${status}" != 0 ] || { echo "::error::the resolver passed on an image without Xcode 27"; exit 1; }
           grep -q 'xcode-27 runner image' resolve.log || { echo "::error::the failure did not name the xcode-27 runner"; exit 1; }
@@ -242,7 +246,8 @@ jobs:
           set -euo pipefail
           TOOLCHAIN_COMPONENTS="node ruby" REWRITE_VERSION_FILES=1 SUMMARY_TITLE="Node and Ruby" \
             .github/actions/prepare-android-build/resolve_toolchain.sh
-          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh 2>&1 | tee resolve.log
+          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh > resolve.log 2>&1 || { cat resolve.log; exit 1; }
+          grep -vE '^Downloading iOS' resolve.log
           grep -q '^::warning::A toolchain was downloaded' resolve.log || { echo "::error::no download warning"; exit 1; }
           grep -qE '^\| iOS Simulator runtime \| .* \| downloaded \|' resolve.log || { echo "::error::the runtime is not reported as downloaded"; exit 1; }
 
@@ -257,23 +262,33 @@ jobs:
         if: matrix.scenario != 'expect-failure'
         env:
           DOWNLOADED: ${{ steps.prepare.outputs.toolchain-downloaded }}
+          RUNTIME_SOURCE: ${{ steps.prepare.outputs.runtime-source }}
         run: |
           set -euo pipefail
           echo "xcode-select: $(xcode-select -p)"
           echo "DEVELOPER_DIR=${DEVELOPER_DIR:-unset}"
-          xcodebuild -version
+          # Into variables: grep -q on a pipe closes it early and crashes xcodebuild under pipefail.
+          version="$(xcodebuild -version)"
+          echo "${version}"
           echo "iOS SDK: $(xcrun --sdk iphonesimulator --show-sdk-version)"
-          xcrun simctl list runtimes | grep -E '^iOS '
+          runtimes="$(xcrun simctl list runtimes)"
+          grep -E '^iOS ' <<< "${runtimes}"
           echo ".nvmrc: $(cat .nvmrc), .ruby-version: $(cat .ruby-version)"
           if [ "${{ matrix.full }}" = true ]; then
-            echo "toolchain-downloaded=${DOWNLOADED}"
+            echo "toolchain-downloaded=${DOWNLOADED} (the runtime, Node or Ruby), runtime-source=${RUNTIME_SOURCE}"
             echo "node: $(node --version), ruby: $(ruby --version)"
           fi
-          xcodebuild -version | grep -q '^Xcode 27' || { echo "::error::the build would not use Xcode 27"; exit 1; }
+          grep -q '^Xcode 27' <<< "${version}" || { echo "::error::the build would not use Xcode 27"; exit 1; }
           case "${SCENARIO}" in
-            normal) [ "${DOWNLOADED}" = false ] || { echo "::error::normal downloaded something: '${DOWNLOADED}'"; exit 1; } ;;
+            normal)
+              # The image's default Xcode and runtime are used as they are; Ruby 3.4 is not cached on the xcode-27 image, so
+              # toolchain-downloaded can be true for Ruby: the runtime is what must not be downloaded.
+              [ "${RUNTIME_SOURCE}" = image ] || { echo "::error::normal: runtime-source is '${RUNTIME_SOURCE}'"; exit 1; }
+              selected="$(xcode-select -p)"
+              case "${selected}" in *Xcode_27*) ;; *) echo "::error::normal: Xcode 27 is not the selected one: ${selected}"; exit 1 ;; esac
+              ;;
             switch-xcode)
-              xcode-select -p | grep -q 'Xcode_27' || { echo "::error::Xcode 27 was not selected"; exit 1; }
-              [ "${DOWNLOADED}" = false ] || { echo "::error::switch-xcode downloaded something: '${DOWNLOADED}'"; exit 1; }
+              selected="$(xcode-select -p)"
+              case "${selected}" in *Xcode_27.3*) ;; *) echo "::error::the newest Xcode 27 was not selected: ${selected}"; exit 1 ;; esac
               ;;
           esac
