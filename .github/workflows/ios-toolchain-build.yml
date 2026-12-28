@@ -281,8 +281,8 @@ jobs:
           grep -q '^Xcode 27' <<< "${version}" || { echo "::error::the build would not use Xcode 27"; exit 1; }
           case "${SCENARIO}" in
             normal)
-              # The image's default Xcode and runtime are used as they are; Ruby 3.4 is not cached on the xcode-27 image, so
-              # toolchain-downloaded can be true for Ruby: the runtime is what must not be downloaded.
+              # The image's default Xcode and runtime are used as they are. toolchain-downloaded also covers Node and Ruby,
+              # so the runtime has its own output: that is what must not be downloaded.
               [ "${RUNTIME_SOURCE}" = image ] || { echo "::error::normal: runtime-source is '${RUNTIME_SOURCE}'"; exit 1; }
               selected="$(xcode-select -p)"
               case "${selected}" in *Xcode_27*) ;; *) echo "::error::normal: Xcode 27 is not the selected one: ${selected}"; exit 1 ;; esac
@@ -294,7 +294,11 @@ jobs:
               for app in /Applications/Xcode_*.app; do
                 name="${app##*/Xcode_}"
                 name="${name%.app}"
-                [[ "${name}" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${name%%.*}" -ge 27 ] && printf '%s\t%s\n' "${name}" "${app}"
+                # Skipped bundles (Xcode_27.4_beta.app, Xcode_beta.app) must end their iteration with status 0: pipefail
+                # would otherwise fail the loop on a last bundle that does not match.
+                [[ "${name}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+                [ "${name%%.*}" -ge 27 ] || continue
+                printf '%s\t%s\n' "${name}" "${app}"
               done | sort -V -k1,1 > newest.txt
               newest="$(tail -n 1 newest.txt | cut -f2)"
               [ -n "${newest}" ] || { echo "::error::the image has no Xcode 27 to expect"; exit 1; }
