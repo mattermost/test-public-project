@@ -192,16 +192,16 @@ fi
 if [[ "${check_ios}" == "1" && -f "${ios_conf}" ]]; then
     xcode_expected="$(ios_conf_value XCODE_MAJOR)"
     ios_sdk_expected="$(ios_conf_value IOS_SDK_MAJOR)"
-    header="${header} · Xcode ${xcode_expected:-?}.x · iOS SDK ${ios_sdk_expected:-?}.x"
+    header="${header} · Xcode ${xcode_expected:-?}+ · iOS SDK ${ios_sdk_expected:-?}+"
     xcode_found=""
     ios_sdk_found=""
     if command -v xcodebuild > /dev/null 2>&1; then
         xcode_found="$(xcodebuild -version 2> /dev/null | sed -nE '1s/^Xcode ([0-9]+(\.[0-9]+)?).*/\1/p')"
         ios_sdk_found="$(xcrun --sdk iphonesimulator --show-sdk-version 2> /dev/null | sed -nE 's/^([0-9]+(\.[0-9]+)?).*/\1/p')"
     fi
-    [[ -n "${xcode_expected}" ]] && report "Xcode" "${xcode_found}" "${xcode_expected}" "${xcode_expected}.x" "Install Xcode ${xcode_expected} or newer and select it: sudo xcode-select -s /Applications/Xcode.app."
+    [[ -n "${xcode_expected}" ]] && report "Xcode" "${xcode_found}" "${xcode_expected}" "${xcode_expected}+" "Install Xcode ${xcode_expected} or newer and select it: sudo xcode-select -s /Applications/Xcode.app."
     if [[ -n "${ios_sdk_expected}" && -n "${xcode_found}" ]]; then
-        report "iOS SDK" "${ios_sdk_found}" "${ios_sdk_expected}" "${ios_sdk_expected}.x" "Select an Xcode that ships the iOS ${ios_sdk_expected} SDK: sudo xcode-select -s /Applications/Xcode.app."
+        report "iOS SDK" "${ios_sdk_found}" "${ios_sdk_expected}" "${ios_sdk_expected}+" "Select an Xcode that ships the iOS ${ios_sdk_expected} SDK: sudo xcode-select -s /Applications/Xcode.app."
         ios_runtimes=""
         command -v xcrun > /dev/null 2>&1 && ios_runtimes="$(xcrun simctl list runtimes 2> /dev/null)"
         if [[ -n "${ios_sdk_found}" && -n "${ios_runtimes}" ]] && ! grep -qE "iOS ${ios_sdk_found//./\\.}( |$)" <<< "${ios_runtimes}"; then
