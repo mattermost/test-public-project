@@ -16,8 +16,8 @@ inputs:
 
 outputs:
   toolchain-downloaded:
-    description: "'true' when the runner image lacked the iOS Simulator runtime and it was downloaded"
-    value: ${{ steps.ios-toolchain.outputs.toolchain_downloaded }}
+    description: "'true' when the runner image lacked the iOS Simulator runtime, or the cached Node or Ruby, and it is downloaded"
+    value: ${{ steps.ios-toolchain.outputs.toolchain_downloaded == 'true' || steps.node-ruby.outputs.toolchain_downloaded == 'true' }}
 
 runs:
   using: composite
@@ -26,6 +26,7 @@ runs:
     # image's cached major of .nvmrc and minor of .ruby-version are used (REWRITE_VERSION_FILES makes the two files name the
     # cached version in this checkout), and only what it lacks is downloaded. The Android resolver does this for both.
     - name: ci/resolve-node-and-ruby
+      id: node-ruby
       shell: bash
       env:
         TOOLCHAIN_COMPONENTS: "node ruby"

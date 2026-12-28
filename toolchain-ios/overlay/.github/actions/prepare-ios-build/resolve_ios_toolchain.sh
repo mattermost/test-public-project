@@ -2,9 +2,10 @@
 #
 # Resolve the iOS toolchain on a CI runner.
 #
-# Prefer what the runner image already ships: an Xcode of the expected major (the image's default, else the newest
-# /Applications/Xcode_<major>.*.app) and the iOS Simulator runtime of the active SDK's version. Xcode cannot be installed
-# during a job, so an image without one fails the build with the runner to use. Only the simulator runtime is downloaded
+# Prefer what the runner image already ships: an Xcode of at least the expected major (the image's default, else the newest
+# /Applications/Xcode_<major>.*.app) and the iOS Simulator runtime of the active SDK's version. The expectations are
+# minimums, so an image that moves to a newer Xcode still builds. Xcode cannot be installed during a job, so an image
+# without one fails the build with the runner to use. Only the simulator runtime is downloaded
 # (xcodebuild -downloadPlatform, with retries), and that is flagged in the job summary, a warning annotation and the
 # step outputs so someone can review the expected versions.
 #
@@ -98,29 +99,40 @@ active_sdk_version() {
     xcrun --sdk iphonesimulator --show-sdk-version 2> /dev/null || true
 }
 
-# The newest Xcode_<major>.*.app under APPLICATIONS_DIR, empty when there is none.
-newest_installed_xcode() {
-    local major="$1" app name
+# Succeeds when the major of version $1 is a number of at least $2.
+major_at_least() {
+    local major="${1%%.*}"
 
-    for app in "${APPLICATIONS_DIR}"/Xcode_"${major}".*.app "${APPLICATIONS_DIR}"/Xcode_"${major}".app; do
+    [[ "${major}" =~ ^[0-9]+$ ]] || return 1
+    ((major >= $2))
+}
+
+# The newest Xcode_<version>.app under APPLICATIONS_DIR whose major is at least $1, empty when there is none.
+newest_installed_xcode() {
+    local minimum="$1" app name
+
+    for app in "${APPLICATIONS_DIR}"/Xcode_*.app; do
         [[ -d "${app}" ]] || continue
         name="${app##*/Xcode_}"
-        printf '%s\t%s\n' "${name%.app}" "${app}"
+        name="${name%.app}"
+        [[ "${name}" =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+        ((${name%%.*} >= minimum)) || continue
+        printf '%s\t%s\n' "${name}" "${app}"
     done | sort -V -k1,1 | tail -n 1 | cut -f2
 }
 
-# The Xcode the build uses: the active one when its SDK has the expected major, else the newest of that major the image
-# has, selected for this and the later steps. Xcode itself is never downloaded.
+# The Xcode the build uses: the active one when its SDK and its own version have at least the expected major, else the
+# newest one the image has of at least that major, selected for this and the later steps. Xcode itself is never downloaded.
 resolve_xcode() {
     local current app source xcode_version
 
     current="$(active_sdk_version)"
-    if [[ "${current%%.*}" == "${IOS_SDK_MAJOR}" ]]; then
+    if major_at_least "${current}" "${IOS_SDK_MAJOR}"; then
         source="image"
     else
         app="$(newest_installed_xcode "${XCODE_MAJOR}")"
         if [[ -z "${app}" ]]; then
-            fail "no Xcode ${XCODE_MAJOR}.x is installed (the active Xcode's iOS SDK is '${current:-none}'); run this job on the xcode-${XCODE_MAJOR} runner image"
+            fail "no Xcode ${XCODE_MAJOR} or newer is installed (the active Xcode's iOS SDK is '${current:-none}'); run this job on the xcode-${XCODE_MAJOR} runner image"
         fi
         echo "Switching Xcode from the default (iOS SDK ${current:-none}) to ${app##*/}"
         ${SUDO:+${SUDO} }xcode-select -s "${app}/Contents/Developer"
@@ -130,14 +142,15 @@ resolve_xcode() {
     fi
 
     sdk_version="$(active_sdk_version)"
-    [[ "${sdk_version%%.*}" == "${IOS_SDK_MAJOR}" ]] || fail "the active Xcode's iOS SDK is '${sdk_version:-none}', expected ${IOS_SDK_MAJOR}.x"
+    major_at_least "${sdk_version}" "${IOS_SDK_MAJOR}" || fail "the active Xcode's iOS SDK is '${sdk_version:-none}', expected ${IOS_SDK_MAJOR} or newer"
 
     xcode_version="$(xcodebuild -version 2> /dev/null | sed -n '1s/^Xcode //p')"
+    major_at_least "${xcode_version}" "${XCODE_MAJOR}" || fail "the active Xcode is '${xcode_version:-unknown}', expected ${XCODE_MAJOR} or newer"
     emit_output xcode_version "${xcode_version}"
     emit_output sdk_version "${sdk_version}"
     emit_output xcode_source "${source}"
-    add_row "Xcode" "${XCODE_MAJOR}.x" "${xcode_version:-unknown}" "${source}"
-    add_row "iOS SDK" "${IOS_SDK_MAJOR}.x" "${sdk_version}" "${source}"
+    add_row "Xcode" "${XCODE_MAJOR}+" "${xcode_version}" "${source}"
+    add_row "iOS SDK" "${IOS_SDK_MAJOR}+" "${sdk_version}" "${source}"
 }
 
 runtime_installed() {

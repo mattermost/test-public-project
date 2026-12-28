@@ -138,7 +138,7 @@ check "uses the image runtime" "27.3 image" "$(output_value runtime_version) $(o
 check "selects no other Xcode" "no" "$([[ -f "${FAKE_STATE}/selected" ]] && echo yes || echo no)"
 check "downloads nothing" 0 "$(downloads)"
 check "flags no download" "false" "$(output_value toolchain_downloaded)"
-check "prints the table to the log" "1" "$(grep -c '^| Xcode | 27.x | 27.3 | image |' "${case_dir}/log")"
+check "prints the table to the log" "1" "$(grep -c '^| Xcode | 27+ | 27.3 | image |' "${case_dir}/log")"
 check "writes the table to the summary" "1" "$(grep -c '^### iOS toolchain$' "${GITHUB_STEP_SUMMARY}")"
 check "adds no warning" "0" "$(grep -c '^::warning::' "${case_dir}/log")"
 
@@ -161,6 +161,29 @@ make_app Xcode_27.10.app 27.10 27.10
 echo "iOS 27.10 (x) - ID" >> "${FAKE_STATE}/runtimes"
 run_resolver
 check "selects 27.10" "${APPLICATIONS_DIR}/Xcode_27.10.app" "$(cat "${FAKE_STATE}/selected")"
+
+echo "== the image moves to a newer Xcode: the minimum still holds"
+new_case
+make_app Xcode_28.0.app 28.0 28.0
+export FAKE_DEFAULT_APP="${APPLICATIONS_DIR}/Xcode_28.0.app"
+echo "iOS 28.0 (x) - ID" > "${FAKE_STATE}/runtimes"
+run_resolver
+check "accepts Xcode 28 as it is" "28.0 image" "$(output_value xcode_version) $(output_value xcode_source)"
+check "selects nothing" "no" "$([[ -f "${FAKE_STATE}/selected" ]] && echo yes || echo no)"
+
+echo "== older default: the newest Xcode at or above the minimum is selected, even a newer major"
+new_case
+export FAKE_DEFAULT_APP="${APPLICATIONS_DIR}/Xcode_26.4.app"
+make_app Xcode_28.0.app 28.0 28.0
+echo "iOS 28.0 (x) - ID" >> "${FAKE_STATE}/runtimes"
+run_resolver
+check "selects 28.0" "${APPLICATIONS_DIR}/Xcode_28.0.app" "$(cat "${FAKE_STATE}/selected")"
+
+echo "== the Xcode's own version is below the minimum although its SDK is not"
+new_case
+echo 26.9 > "${APPLICATIONS_DIR}/Xcode_27.3.app/version"
+run_resolver
+check "fails the job" 1 "${status}"
 
 echo "== no Xcode of the expected major on the image"
 new_case
