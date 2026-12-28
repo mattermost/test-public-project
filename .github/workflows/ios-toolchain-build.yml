@@ -288,7 +288,19 @@ jobs:
               case "${selected}" in *Xcode_27*) ;; *) echo "::error::normal: Xcode 27 is not the selected one: ${selected}"; exit 1 ;; esac
               ;;
             switch-xcode)
-              selected="$(xcode-select -p)"
-              case "${selected}" in *Xcode_27.3*) ;; *) echo "::error::the newest Xcode 27 was not selected: ${selected}"; exit 1 ;; esac
+              # The newest Xcode 27 the image has, by the resolver's own rule (sort -V of the version in the name), whatever
+              # patch that is: the selected one must be that Xcode.
+              newest=""
+              for app in /Applications/Xcode_*.app; do
+                name="${app##*/Xcode_}"
+                name="${name%.app}"
+                [[ "${name}" =~ ^[0-9]+(\.[0-9]+)*$ ]] && [ "${name%%.*}" -ge 27 ] && printf '%s\t%s\n' "${name}" "${app}"
+              done | sort -V -k1,1 > newest.txt
+              newest="$(tail -n 1 newest.txt | cut -f2)"
+              [ -n "${newest}" ] || { echo "::error::the image has no Xcode 27 to expect"; exit 1; }
+              expected="$(DEVELOPER_DIR="${newest}/Contents/Developer" xcodebuild -version | head -n 1)"
+              echo "expected: ${newest} (${expected}), selected: $(xcode-select -p) ($(xcodebuild -version | head -n 1))"
+              [ "$(xcode-select -p)" = "${newest}/Contents/Developer" ] || [ "$(xcodebuild -version | head -n 1)" = "${expected}" ] \
+                || { echo "::error::the newest Xcode 27 (${newest}) was not selected"; exit 1; }
               ;;
           esac
