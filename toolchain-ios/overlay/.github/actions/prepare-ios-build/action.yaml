@@ -1,0 +1,126 @@
+name: prepare-ios-build
+description: Action to prepare environment for ios build
+
+inputs:
+  intune-enabled:
+    description: 'Enable Intune MAM features (requires Xcode 27+)'
+    required: false
+    default: 'false'
+  intune-ssh-private-key:
+    description: 'SSH private key for Intune submodule repository access (required if intune-enabled is true)'
+    required: false
+  save-cache:
+    description: "'false' restores caches without saving them, for a run of untrusted code"
+    required: false
+    default: 'true'
+
+outputs:
+  toolchain-downloaded:
+    description: "'true' when the runner image lacked the iOS Simulator runtime and it was downloaded"
+    value: ${{ steps.ios-toolchain.outputs.toolchain_downloaded }}
+
+runs:
+  using: composite
+  steps:
+    # First, so the runner image's tool-cache is looked at before setup-node and setup-ruby change it. Node and Ruby: the
+    # image's cached major of .nvmrc and minor of .ruby-version are used (REWRITE_VERSION_FILES makes the two files name the
+    # cached version in this checkout), and only what it lacks is downloaded. The Android resolver does this for both.
+    - name: ci/resolve-node-and-ruby
+      shell: bash
+      env:
+        TOOLCHAIN_COMPONENTS: "node ruby"
+        REWRITE_VERSION_FILES: "1"
+        SUMMARY_TITLE: "Node and Ruby"
+      run: ${GITHUB_ACTION_PATH}/../prepare-android-build/resolve_toolchain.sh
+
+    # Xcode and the iOS Simulator runtime: the image's are used when they have the expected major (ios-toolchain-expectations.conf);
+    # an image without Xcode of that major fails the build (use the xcode-27 runner), and only a missing runtime is
+    # downloaded. The job summary says what was used and what was downloaded.
+    - name: ci/resolve-ios-toolchain
+      id: ios-toolchain
+      shell: bash
+      run: ${GITHUB_ACTION_PATH}/resolve_ios_toolchain.sh
+
+    - name: ci/prepare-mobile-build
+      uses: ./.github/actions/prepare-mobile-build
+      with:
+        save-cache: ${{ inputs.save-cache }}
+
+    - name: ci/setup-intune
+      if: inputs.intune-enabled == '1' || inputs.intune-enabled == 'true'
+      uses: ./.github/actions/setup-intune
+      with:
+        ssh-private-key: ${{ inputs.intune-ssh-private-key }}
+
+    - name: Get Intune submodule commit hash
+      if: inputs.intune-enabled == '1' || inputs.intune-enabled == 'true'
+      id: intune-hash
+      shell: bash
+      run: |
+        if [ -e "libraries/@mattermost/intune/.git" ]; then
+          INTUNE_HASH=$(cd libraries/@mattermost/intune && git rev-parse --short HEAD)
+          echo "hash=${INTUNE_HASH}" >> $GITHUB_OUTPUT
+        else
+          echo "hash=none" >> $GITHUB_OUTPUT
+        fi
+
+    - name: Cache Pods
+      if: inputs.save-cache != 'false'
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: |
+          ios/Pods
+          libraries/@mattermost/intune/ios/Frameworks
+        key: ${{ runner.os }}-pods-v4-intune-${{ inputs.intune-enabled }}-${{ steps.intune-hash.outputs.hash }}-${{ hashFiles('ios/Podfile.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-pods-v4-intune-${{ inputs.intune-enabled }}-${{ steps.intune-hash.outputs.hash }}-
+
+    - name: Restore Pods
+      if: inputs.save-cache == 'false'
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: |
+          ios/Pods
+          libraries/@mattermost/intune/ios/Frameworks
+        key: ${{ runner.os }}-pods-v4-intune-${{ inputs.intune-enabled }}-${{ steps.intune-hash.outputs.hash }}-${{ hashFiles('ios/Podfile.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-pods-v4-intune-${{ inputs.intune-enabled }}-${{ steps.intune-hash.outputs.hash }}-
+
+    # Arch-scoped for the same reason as the gem cache in prepare-mobile-build:
+    # native extensions under vendor/bundle are not portable across arm64/x86_64.
+    - name: Cache CocoaPods Ruby gems
+      if: inputs.save-cache != 'false'
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: vendor/bundle
+        key: ${{ runner.os }}-${{ runner.arch }}-cocoapods-gems-${{ hashFiles('Gemfile.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-cocoapods-gems-
+
+    - name: Restore CocoaPods Ruby gems
+      if: inputs.save-cache == 'false'
+      uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      with:
+        path: vendor/bundle
+        key: ${{ runner.os }}-${{ runner.arch }}-cocoapods-gems-${{ hashFiles('Gemfile.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-cocoapods-gems-
+
+    - name: ci/install-pods-dependencies
+      shell: bash
+      env:
+        INTUNE_ENABLED: ${{ inputs.intune-enabled }}
+      run: |
+        echo "::group::install-pods-dependencies"
+        echo "INTUNE_ENABLED=$INTUNE_ENABLED"
+        bundle config set --local path vendor/bundle
+        bundle install
+        # bundle exec is required, not cosmetic: gems now live in vendor/bundle
+        # instead of the toolchain gem dir (this step used to be `npm run ios-gems`,
+        # a plain `bundle install`). react-native-network-client's podspec runs
+        # `s.prepare_command = 'ruby ios/patches/apply_patches.rb'`, whose first line
+        # is `require 'cocoapods'` — without bundler in the environment that ruby
+        # cannot see the gem and pod install dies with a LoadError. Only reproduces
+        # on a cold Pods cache, since prepare_command runs when the pod reinstalls.
+        bundle exec npm run pod-install
+        echo "::endgroup::"

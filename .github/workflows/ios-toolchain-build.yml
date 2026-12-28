@@ -1,0 +1,279 @@
+---
+name: iOS Toolchain Build
+
+# Exercises the iOS toolchain resolver designed for mattermost-mobile before it is ported there: a mobile checkout with
+# the files of toolchain-ios/overlay laid over it (prepare-ios-build, the Android resolver that handles Node and Ruby,
+# the expectations files and the local toolchain check), then the real prepare-ios-build action.
+#
+# The resolver uses the Xcode, the iOS SDK and the Simulator runtime the runner image already ships when they have the
+# expected major, fails when the image has no Xcode of that major, and only downloads the runtime when the image lacks
+# it (flagged in the job summary). Scenarios force the paths a normal run does not take:
+#   normal            xcode-27 image as it is: nothing is selected or downloaded
+#   switch-xcode      the image's default Xcode is set to a non-27 one first, so the resolver must select Xcode 27
+#   download-runtime  the iOS 27 Simulator runtime is deleted first, so the resolver must download it
+#   expect-failure    macos-26 image: the build is expected to fail naming the xcode-27 runner, not to build
+# Runners are not the large ones. The unit tests run on Linux and on macOS (bash 3.2), and the local check on both.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ios-toolchain-build.yml"
+      - "toolchain-ios/**"
+  workflow_dispatch:
+    inputs:
+      mobile_ref:
+        description: "The mattermost-mobile branch, tag or commit to lay the files over"
+        type: string
+        default: main
+      only:
+        description: "Run only this scenario (normal, switch-xcode, download-runtime or expect-failure); empty runs all"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_REPOSITORY: mattermost/mattermost-mobile
+  MOBILE_REF: ${{ inputs.mobile_ref || 'main' }}
+
+jobs:
+  scripts:
+    name: "scripts (${{ matrix.os }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: shellcheck
+        run: |
+          command -v shellcheck || brew install shellcheck
+          find toolchain-ios/overlay -name '*.sh' -print0 | xargs -0 shellcheck
+
+      - name: Unit tests (the bash of the runner)
+        run: |
+          for t in $(find toolchain-ios/overlay -name 'test_*.sh' | sort); do
+            echo "::group::${t}"
+            "${t}"
+            echo "::endgroup::"
+          done
+
+      - name: Unit tests (bash 3.2, macOS's)
+        if: runner.os == 'macOS'
+        run: |
+          for t in $(find toolchain-ios/overlay -name 'test_*.sh' | sort); do
+            echo "::group::${t}"
+            /bin/bash "${t}"
+            echo "::endgroup::"
+          done
+
+  # The local check is advisory and must know its OS: iOS is checked on macOS only.
+  local-check:
+    name: "local check (${{ matrix.os }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout mattermost-mobile
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ env.MOBILE_REF }}
+          persist-credentials: false
+
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          path: tpp
+          persist-credentials: false
+
+      - name: Apply the toolchain files
+        run: cp -R tpp/toolchain-ios/overlay/. .
+
+      - name: Run the check
+        id: check
+        run: |
+          set -uo pipefail
+          ./scripts/check_toolchain.sh | tee check.log
+          echo "exit status ${PIPESTATUS[0]}"
+          [ "${PIPESTATUS[0]}" = 0 ]
+
+      - name: Assert it knew its OS
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = macOS ]; then
+            grep -qE '(✓|!) Xcode' check.log || { echo "::error::no Xcode line on macOS"; exit 1; }
+            grep -q 'not checked, because that needs macOS' check.log && { echo "::error::iOS was skipped on macOS"; exit 1; }
+          else
+            grep -qE '(✓|!) (Xcode|iOS SDK)' check.log && { echo "::error::an iOS check ran on Linux"; exit 1; }
+            grep -q 'iOS: .* not checked, because that needs macOS' check.log || { echo "::error::Linux did not say iOS was skipped"; exit 1; }
+          fi
+          echo "ok"
+
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Plan the scenarios
+        id: plan
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          all='[{"scenario":"normal","runner":"xcode-27","full":true},{"scenario":"switch-xcode","runner":"xcode-27","full":true},{"scenario":"download-runtime","runner":"xcode-27","full":false},{"scenario":"expect-failure","runner":"macos-26","full":false}]'
+          if [ -n "${ONLY}" ]; then
+            all="$(jq -c --arg only "${ONLY}" '[.[] | select(.scenario == $only)]' <<< "${all}")"
+            [ "${all}" != "[]" ] || { echo "::error::unknown scenario ${ONLY}"; exit 1; }
+          fi
+          echo "matrix={\"include\":${all}}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: "${{ matrix.scenario }} (${{ matrix.runner }})"
+    needs: [scripts, plan]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - name: Runner
+        run: |
+          echo "xcode-select: $(xcode-select -p)"
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -E '^iOS ' || true
+          echo "tool cache: ${RUNNER_TOOL_CACHE}"
+          ls "${RUNNER_TOOL_CACHE}/node" "${RUNNER_TOOL_CACHE}/Ruby" || true
+          echo "cores: $(sysctl -n hw.ncpu), memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
+
+      - name: Checkout mattermost-mobile
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          repository: ${{ env.MOBILE_REPOSITORY }}
+          ref: ${{ env.MOBILE_REF }}
+          persist-credentials: false
+
+      - name: Checkout test-public-project
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          path: tpp
+          persist-credentials: false
+
+      - name: Apply the toolchain files
+        run: |
+          set -euo pipefail
+          cp -R tpp/toolchain-ios/overlay/. .
+          {
+            echo "### Build"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Scenario | \`${SCENARIO}\` |"
+            echo "| Runner | \`${{ matrix.runner }}\` |"
+            echo "| mattermost-mobile commit | \`$(git rev-parse HEAD)\` |"
+            echo "| .nvmrc / .ruby-version before | \`$(cat .nvmrc)\` / \`$(cat .ruby-version)\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Set up the scenario
+        run: |
+          set -euo pipefail
+          case "${SCENARIO}" in
+            normal | expect-failure) ;;
+            switch-xcode)
+              other=""
+              for app in /Applications/Xcode_*.app; do
+                case "${app}" in *Xcode_27*) ;; *) other="${app}" ;; esac
+              done
+              [ -n "${other}" ] || { echo "::error::the image has no non-27 Xcode to make the default"; exit 1; }
+              sudo xcode-select -s "${other}/Contents/Developer"
+              echo "Default Xcode is now ${other}; its iOS SDK: $(xcrun --sdk iphonesimulator --show-sdk-version)"
+              ;;
+            download-runtime)
+              xcrun simctl runtime list || true
+              sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+              ids="$(xcrun simctl runtime list | grep -E "iOS ${sdk} " | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}' || true)"
+              [ -n "${ids}" ] || { echo "::error::no iOS ${sdk} runtime to delete"; exit 1; }
+              for id in ${ids}; do xcrun simctl runtime delete "${id}" || sudo xcrun simctl runtime delete "${id}"; done
+              if xcrun simctl list runtimes | grep -qE "iOS ${sdk//./\\.}( |$)"; then
+                echo "::error::the iOS ${sdk} runtime is still installed after deleting it"
+                exit 1
+              fi
+              echo "iOS ${sdk} runtime deleted"
+              ;;
+            *)
+              echo "::error::Unknown scenario ${SCENARIO}"
+              exit 1
+              ;;
+          esac
+
+      # A failing resolver is the expected result on an image without Xcode 27.
+      - name: Resolve, expecting the build to fail
+        if: matrix.scenario == 'expect-failure'
+        run: |
+          set -uo pipefail
+          TOOLCHAIN_COMPONENTS="node ruby" REWRITE_VERSION_FILES=1 SUMMARY_TITLE="Node and Ruby" \
+            .github/actions/prepare-android-build/resolve_toolchain.sh
+          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh 2>&1 | tee resolve.log
+          status=${PIPESTATUS[0]}
+          echo "resolver exit status: ${status}"
+          [ "${status}" != 0 ] || { echo "::error::the resolver passed on an image without Xcode 27"; exit 1; }
+          grep -q 'xcode-27 runner image' resolve.log || { echo "::error::the failure did not name the xcode-27 runner"; exit 1; }
+          echo "failed as expected, naming the runner to use"
+
+      # The resolvers alone, where a full prepare would only add time.
+      - name: Resolve
+        if: matrix.scenario == 'download-runtime'
+        id: resolve
+        run: |
+          set -euo pipefail
+          TOOLCHAIN_COMPONENTS="node ruby" REWRITE_VERSION_FILES=1 SUMMARY_TITLE="Node and Ruby" \
+            .github/actions/prepare-android-build/resolve_toolchain.sh
+          .github/actions/prepare-ios-build/resolve_ios_toolchain.sh 2>&1 | tee resolve.log
+          grep -q '^::warning::A toolchain was downloaded' resolve.log || { echo "::error::no download warning"; exit 1; }
+          grep -qE '^\| iOS Simulator runtime \| .* \| downloaded \|' resolve.log || { echo "::error::the runtime is not reported as downloaded"; exit 1; }
+
+      - name: Prepare iOS Build
+        if: matrix.full
+        id: prepare
+        uses: ./.github/actions/prepare-ios-build
+        with:
+          save-cache: 'false'
+
+      - name: Show the toolchain in use
+        if: matrix.scenario != 'expect-failure'
+        env:
+          DOWNLOADED: ${{ steps.prepare.outputs.toolchain-downloaded }}
+        run: |
+          set -euo pipefail
+          echo "xcode-select: $(xcode-select -p)"
+          echo "DEVELOPER_DIR=${DEVELOPER_DIR:-unset}"
+          xcodebuild -version
+          echo "iOS SDK: $(xcrun --sdk iphonesimulator --show-sdk-version)"
+          xcrun simctl list runtimes | grep -E '^iOS '
+          echo ".nvmrc: $(cat .nvmrc), .ruby-version: $(cat .ruby-version)"
+          if [ "${{ matrix.full }}" = true ]; then
+            echo "toolchain-downloaded=${DOWNLOADED}"
+            echo "node: $(node --version), ruby: $(ruby --version)"
+          fi
+          xcodebuild -version | grep -q '^Xcode 27' || { echo "::error::the build would not use Xcode 27"; exit 1; }
+          case "${SCENARIO}" in
+            normal) [ "${DOWNLOADED}" = false ] || { echo "::error::normal downloaded something: '${DOWNLOADED}'"; exit 1; } ;;
+            switch-xcode)
+              xcode-select -p | grep -q 'Xcode_27' || { echo "::error::Xcode 27 was not selected"; exit 1; }
+              [ "${DOWNLOADED}" = false ] || { echo "::error::switch-xcode downloaded something: '${DOWNLOADED}'"; exit 1; }
+              ;;
+          esac
