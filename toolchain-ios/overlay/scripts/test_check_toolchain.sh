@@ -169,14 +169,14 @@ run_ios() {
 new_ios_case 27.3 27.3 27.3
 run_ios
 check "no warnings" "0" "$(grep -c '^  !' <<< "${out}")"
-check "says what CI uses for iOS" "1" "$(grep -c 'Xcode 27.x · iOS SDK 27.x' <<< "${out}")"
-check "Xcode and SDK match" "2" "$(grep -cE '✓ (Xcode|iOS SDK): 27.3 \(CI: 27.x\)' <<< "${out}")"
+check "says what CI uses for iOS" "1" "$(grep -c 'Xcode 27+ · iOS SDK 27+' <<< "${out}")"
+check "Xcode and SDK match" "2" "$(grep -cE '✓ (Xcode|iOS SDK): 27.3 \(CI: 27\+\)' <<< "${out}")"
 
 echo "== iOS: older Xcode warns"
 new_ios_case 26.4 26.4 26.4
 run_ios
 check "two warnings: Xcode and SDK" "2" "$(grep -c '^  !' <<< "${out}")"
-check "Xcode names its fix" "1" "$(grep -c '! Xcode: 26.4 is older than CI.s 27.x. Install Xcode 27' <<< "${out}")"
+check "Xcode names its fix" "1" "$(grep -c '! Xcode: 26.4 is older than CI.s 27+. Install Xcode 27' <<< "${out}")"
 run_ios --strict
 check "--strict exits 1" 1 "${status}"
 
